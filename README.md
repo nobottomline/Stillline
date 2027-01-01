@@ -19,6 +19,21 @@ locally. Both **rootless** and **rootful** jailbreaks are supported and work.
 Everything runs in-process with no recordings, network traffic, or changes to
 Zoom's own mute and camera indicators.
 
+## Use case
+
+Say you are in a Zoom class, test, or meeting where both your camera and
+microphone must stay on:
+
+- **Silent mic, active icon:** tap the mic in Stillline to silence your audio
+  locally. Zoom still shows your mic as unmuted, while other participants hear
+  nothing.
+- **Frozen or laggy camera:** hold a single frame with **Freeze**, or use
+  **Random Freeze**, **Low FPS**, or **Delay** to make your video stutter and
+  lag.
+- **Poor connection when speaking:** when you need to answer, turn on a mic
+  dropout preset (**Light**, **Choppy**, or **Extreme**) alongside a laggy
+  camera so both audio and video break up like a weak connection.
+
 ## Controls
 
 ![Tap the mic for silence, hold for audio effects, or tap the camera for video and Mic FX](docs/controls.svg)
