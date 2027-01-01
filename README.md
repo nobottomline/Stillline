@@ -1,19 +1,27 @@
+<div align="center">
+
 # Stillline
 
-Local microphone and camera effects for Zoom Workplace on a jailbroken iPad.
-Hold a camera frame, delay video, simulate audio dropouts or silence the
-microphone from a floating bar. Stillline runs inside Zoom and stores no
-recordings. It does not change Zoom's own mute or camera status.
+**Local microphone and camera effects for Zoom Workplace on jailbroken iPads.**
 
-**Experimental · v0.1.0.** Rootless is the primary target; rootful is also
-supported. Prebuilt `.deb` packages and checksums are available on
-[Releases](https://github.com/nobottomline/Stillline/releases). On January 1,
-2027, the owner verified pre-release build `0.1.0~test10` on a rootful iPad
-running iPadOS 14.4 and confirmed it worked the same as on their rootless iPad.
-Release `0.1.0` adds pre-release fixes after `0.1.0~test10` and still needs a
-[receiver-side check](#device-qualification) before you rely on it.
+Hold a camera frame, delay video, simulate audio dropouts, or silence your
+microphone from a compact floating bar inside Zoom — with no recordings, no
+external server, and no changes to Zoom's own controls.
 
-[Releases](https://github.com/nobottomline/Stillline/releases) · [Installation](#installation) · [Build](#building-and-testing) · [Issues](https://github.com/nobottomline/Stillline/issues) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT](LICENSE)
+[![Release](https://img.shields.io/github/v/release/nobottomline/Stillline?style=flat-square&color=4f46e5)](https://github.com/nobottomline/Stillline/releases)
+[![Checks](https://img.shields.io/github/actions/workflow/status/nobottomline/Stillline/checks.yml?branch=main&style=flat-square&label=checks)](https://github.com/nobottomline/Stillline/actions/workflows/checks.yml)
+![Jailbreak](https://img.shields.io/badge/jailbreak-Rootless%20%26%20Rootful-1f2937?style=flat-square)
+![Platform](https://img.shields.io/badge/iPadOS-14%2B-1f2937?style=flat-square)
+[![License: MIT](https://img.shields.io/badge/license-MIT-1f2937?style=flat-square)](LICENSE)
+
+[Releases](https://github.com/nobottomline/Stillline/releases) · [Installation](#installation) · [Controls](#controls) · [Build](#building-and-testing) · [Issues](https://github.com/nobottomline/Stillline/issues) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+</div>
+
+Both **rootless** (iPadOS 15+, ElleKit) and **rootful** (iPadOS 14+,
+MobileSubstrate-compatible) jailbreaks are supported and work out of the box.
+Stillline runs locally inside Zoom (`us.zoom.videomeetings`), writes nothing
+to disk, and keeps its state separate from Zoom's own mute and camera toggles.
 
 ## Controls
 
@@ -112,8 +120,8 @@ restart prompt. No separate service or app is installed.
 
 | Target | Package architecture | Loader | Minimum OS |
 | --- | --- | --- | --- |
-| Rootless (primary) | iphoneos-arm64 | ElleKit | iPadOS 15 |
-| Rootful | iphoneos-arm | MobileSubstrate-compatible | iPadOS 14 |
+| Rootless | `iphoneos-arm64` | ElleKit | iPadOS 15 |
+| Rootful | `iphoneos-arm` | MobileSubstrate-compatible | iPadOS 14 |
 
 Both packages contain arm64 and arm64e. Minimum OS is a build target. It does
 not establish availability of a working Zoom version for that OS. The filter

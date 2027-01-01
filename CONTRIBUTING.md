@@ -15,6 +15,7 @@ disposable iPad simulator for controls. State which hardware, if any, you tested
 - Leave other apps alone. Support for a new Zoom version needs a receiver check.
 - Keep the bar small. Prefer a clear state on an existing control to another row.
 - Do not commit packages, SDKs or build products.
+- If you used AI on a pull request, check the AI disclosure box and list the model and harness.
 
 Pull requests run local-media and simulator checks on macOS. Packaging
 (`Tests/build.sh`) also needs Theos, the two iPhoneOS SDKs, `gmake` and
