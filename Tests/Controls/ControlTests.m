@@ -233,6 +233,8 @@ static UIButton *FindButton(UIView *view, NSString *name) {
     UIView *underlying = [window hitTest:outside withEvent:nil];
     [self press:@"Stillline camera"];
     for (NSValue *size in @[[NSValue valueWithCGSize:CGSizeMake(320, 360)],
+                             [NSValue valueWithCGSize:CGSizeMake(375, 667)],
+                             [NSValue valueWithCGSize:CGSizeMake(667, 375)],
                              [NSValue valueWithCGSize:CGSizeMake(1024, 700)]]) {
         window.bounds = (CGRect){CGPointZero, size.CGSizeValue};
         [window layoutIfNeeded];
@@ -241,6 +243,19 @@ static UIButton *FindButton(UIView *view, NSString *name) {
             UIButton *button = FindButton(window, name);
             XCTAssertNotNil(button, @"Missing %@", name);
             if (!button) continue;
+            UIView *ancestor = button.superview;
+            while (ancestor && ![ancestor isKindOfClass:UIScrollView.class]) ancestor = ancestor.superview;
+            if ([ancestor isKindOfClass:UIScrollView.class]) {
+                UIScrollView *scroll = (UIScrollView *)ancestor;
+                CGRect inScroll = [button convertRect:button.bounds toView:scroll];
+                if (CGRectGetMaxY(inScroll) > CGRectGetHeight(scroll.bounds)) {
+                    XCTAssertTrue(scroll.scrollEnabled, @"Unscrollable %@", name);
+                    scroll.contentOffset = CGPointMake(0, CGRectGetMaxY(inScroll) - CGRectGetHeight(scroll.bounds));
+                } else {
+                    scroll.contentOffset = CGPointZero;
+                }
+                [scroll layoutIfNeeded];
+            }
             CGRect rect = [button convertRect:button.bounds toView:window];
             XCTAssertTrue(CGRectContainsRect(window.bounds, rect), @"Offscreen %@", name);
             CGPoint center = CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));

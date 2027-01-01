@@ -8,7 +8,7 @@ meeting links, account details, device identifiers or unfiltered logs.
 For a code change, use a topic branch and describe the behavior before and
 after the change. Follow the [build and test instructions](README.md#building-and-testing).
 Include a synthetic regression test for capture or timing changes. Use a
-disposable iPad simulator for controls. State which hardware, if any, you tested.
+disposable iOS simulator for controls. State which hardware, if any, you tested.
 
 - Keep manual silence independent from every preset. No voice-triggered unmute.
 - Keep capture callbacks bounded. Never save or transmit media for diagnostics.

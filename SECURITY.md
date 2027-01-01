@@ -1,6 +1,6 @@
 # Security Policy
 
-Stillline runs locally inside Zoom Workplace on iPad, makes no network
+Stillline runs locally inside Zoom Workplace, makes no network
 connections, and writes no recordings or preferences to disk. It is **not** a
 privacy boundary—use Zoom's own mute and stop-video controls when you need
 hard guarantees.

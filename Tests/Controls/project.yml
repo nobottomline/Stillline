@@ -3,7 +3,7 @@ settings:
   base:
     GENERATE_INFOPLIST_FILE: YES
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
-    TARGETED_DEVICE_FAMILY: "2"
+    TARGETED_DEVICE_FAMILY: "1,2"
     HEADER_SEARCH_PATHS: "$(SRCROOT)/../../Sources"
 targets:
   Harness:

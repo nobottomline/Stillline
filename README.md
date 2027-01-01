@@ -85,7 +85,7 @@ Tests/build.sh     # Build and verify rootless and rootful .deb packages
 ## Tested on & notes
 
 - Tested on rootless and rootful jailbreaks (including iPadOS 14.4 rootful).
-- Currently filters `us.zoom.videomeetings` and activates on iPad; RootHide,
-  sideloading, and conflicts with other audio/camera tweaks are untested.
+- Targets Zoom Workplace (`us.zoom.videomeetings`); RootHide, sideloading, and
+  conflicts with other audio/camera tweaks are untested.
 - Local audio presets use pitch-based packet-loss concealment in memory; video
   delay keeps independent copies within a 40 MiB pixel budget.

@@ -4,23 +4,34 @@ cd "$(dirname "$0")/Controls"
 xcodegen generate
 if [[ -z "${SIMULATOR_UDID:-}" ]]; then
     selection=$(xcrun simctl list runtimes -j | python3 -c '
-import json, sys
+import json, os, sys
 runtimes = [r for r in json.load(sys.stdin)["runtimes"]
             if r["isAvailable"] and r["identifier"].split(".")[-1].startswith("iOS-")
             and int(r["version"].split(".")[0]) >= 17]
 if not runtimes:
     sys.exit("Install an iOS simulator runtime (17 or later).")
-preferred = "com.apple.CoreSimulator.SimDeviceType.iPad-10th-generation"
+requested = os.environ.get("SIMULATOR_DEVICE", "").strip()
+preferred = [requested] if requested else [
+    "com.apple.CoreSimulator.SimDeviceType.iPhone-16",
+    "com.apple.CoreSimulator.SimDeviceType.iPad-10th-generation",
+]
 candidates = []
 for r in runtimes:
     ver = tuple(map(int, r["version"].split(".")))
-    ipads = [d["identifier"] for d in r["supportedDeviceTypes"] if ".iPad" in d["identifier"]]
-    if not ipads:
+    devices = [d["identifier"] for d in r["supportedDeviceTypes"]
+               if ".iPhone" in d["identifier"] or ".iPad" in d["identifier"]]
+    if not devices:
         continue
-    device = preferred if preferred in ipads else sorted(ipads)[-1]
-    candidates.append(((device == preferred, ver[0] == 18, ver), r["identifier"], device))
+    chosen = next((p for p in preferred if p in devices), None)
+    if requested and not chosen:
+        continue
+    rank = 0 if chosen else 1
+    device = chosen or sorted(devices)[-1]
+    candidates.append(((rank == 0, ver[0] == 18, ver), r["identifier"], device))
 if not candidates:
-    sys.exit("Available iOS 17+ simulator runtimes have no supported iPad device types.")
+    if requested:
+        sys.exit(f"Requested simulator device type not available on iOS 17+ runtimes: {requested}")
+    sys.exit("Available iOS 17+ simulator runtimes have no supported iPhone or iPad device types.")
 _, runtime, device = max(candidates, key=lambda c: c[0])
 print(runtime)
 print(device)')

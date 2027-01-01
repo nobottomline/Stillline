@@ -1,6 +1,5 @@
 #import "Media.h"
 #import <AVFoundation/AVFoundation.h>
-#import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <substrate.h>
 
@@ -155,8 +154,7 @@ static void SetOutput(id output, SEL cmd, id target, dispatch_queue_t queue) {
 
 __attribute__((constructor)) static void Install(void) {
     @autoreleasepool {
-        if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"us.zoom.videomeetings"] ||
-            UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad) return;
+        if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"us.zoom.videomeetings"]) return;
         MSHookFunction((void *)AudioOutputUnitStart, (void *)Start, (void **)&startUnit);
         MSHookFunction((void *)AudioOutputUnitStop, (void *)Stop, (void **)&stopUnit);
         MSHookFunction((void *)AudioComponentInstanceDispose, (void *)Dispose, (void **)&disposeUnit);

@@ -19,5 +19,5 @@ jobs:
         run: Tests/run.sh
       - name: Install XcodeGen
         run: command -v xcodegen || brew install xcodegen
-      - name: Test the controls on a disposable iPad
+      - name: Test the controls on a disposable simulator
         run: Tests/controls.sh

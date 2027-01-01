@@ -7,7 +7,7 @@
 - [ ] `Tests/run.sh` passes
 - [ ] `Tests/controls.sh` passes
 - [ ] `Tests/build.sh` passes (if `Makefile`, `control`, or packaging scripts changed)
-- Device check (if any): <!-- e.g., none / rootless iPadOS 16.5 / rootful iPadOS 14.4 -->
+- Device check (if any): <!-- e.g., none / rootless / rootful (device & OS) -->
 
 ## AI disclosure
 
