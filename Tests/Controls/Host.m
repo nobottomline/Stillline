@@ -3,6 +3,38 @@
 
 // The harness never loads Zoom, hooks system functions or opens a capture session.
 
+@interface SLCustomHitTestWindow : UIWindow
+@end
+@implementation SLCustomHitTestWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *root = self.rootViewController.view;
+    if (!root) return nil;
+    return [root hitTest:[self convertPoint:point toView:root] withEvent:event];
+}
+@end
+
+@interface SLHostController : UIViewController
+@end
+@implementation SLHostController {
+    NSInteger _taps;
+    UIButton *_action;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithRed:0.13 green:0.16 blue:0.21 alpha:1];
+    _action = [UIButton buttonWithType:UIButtonTypeSystem];
+    _action.frame = CGRectMake(24, 96, 140, 44);
+    [_action setTitle:@"Host action" forState:UIControlStateNormal];
+    _action.accessibilityLabel = @"Host action";
+    _action.accessibilityValue = @"0";
+    [_action addTarget:self action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:_action];
+}
+- (void)tapped {
+    _action.accessibilityValue = [NSString stringWithFormat:@"%ld", (long)++_taps];
+}
+@end
+
 @interface SLTestScene : UIResponder <UIWindowSceneDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @end
@@ -10,9 +42,10 @@
 @implementation SLTestScene
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session
       options:(UISceneConnectionOptions *)options {
-    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
-    self.window.rootViewController = [UIViewController new];
-    self.window.rootViewController.view.backgroundColor = [UIColor colorWithRed:0.13 green:0.16 blue:0.21 alpha:1];
+    BOOL customHitTest = [NSProcessInfo.processInfo.arguments containsObject:@"-swallowingWindow"];
+    Class windowClass = customHitTest ? SLCustomHitTestWindow.class : UIWindow.class;
+    self.window = [[windowClass alloc] initWithWindowScene:(UIWindowScene *)scene];
+    self.window.rootViewController = [SLHostController new];
     [self.window makeKeyAndVisible];
 }
 @end

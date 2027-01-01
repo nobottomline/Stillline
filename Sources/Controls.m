@@ -1,7 +1,6 @@
 #import "Media.h"
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
-#import <objc/runtime.h>
 
 static NSString *MicTitle(SLMicMode mode) {
     switch (mode) {
@@ -14,6 +13,7 @@ static NSString *MicTitle(SLMicMode mode) {
 }
 
 @class SLHost;
+@class SLOverlayWindow;
 
 @interface SLControls : UIVisualEffectView {
 @package
@@ -21,8 +21,18 @@ static NSString *MicTitle(SLMicMode mode) {
 }
 @end
 
+@interface SLOverlayWindow : UIWindow
+@property (nonatomic) BOOL overlayInteractive;
+@end
+
+@interface SLOverlayController : UIViewController
+@property (nonatomic, weak) UIWindow *referenceWindow;
+- (instancetype)initWithHost:(SLHost *)host;
+@end
+
 static BOOL SLIsEligibleWindow(UIWindow *window) {
-    if (!window || window.hidden || !window.userInteractionEnabled || window.alpha < 0.01 || !window.rootViewController)
+    if (!window || [window isKindOfClass:SLOverlayWindow.class] ||
+        window.hidden || !window.userInteractionEnabled || window.alpha < 0.01 || !window.rootViewController)
         return NO;
     if (window.windowLevel >= UIWindowLevelAlert) return NO;
     CGRect bounds = window.bounds;
@@ -85,7 +95,67 @@ static UIWindow *SLBestTargetWindowInScene(UIWindowScene *scene) {
 }
 @end
 
+@implementation SLOverlayController {
+    SLHost *_hostView;
+}
+- (instancetype)initWithHost:(SLHost *)host {
+    if ((self = [super initWithNibName:nil bundle:nil])) _hostView = host;
+    return self;
+}
+- (void)loadView {
+    self.view = _hostView;
+}
+- (UIViewController *)topReferenceController {
+    UIViewController *vc = self.referenceWindow.rootViewController;
+    for (int depth = 0; depth < 16 && vc.presentedViewController; ++depth)
+        vc = vc.presentedViewController;
+    return vc;
+}
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    UIViewController *vc = [self topReferenceController];
+    return vc ? vc.preferredStatusBarStyle : UIStatusBarStyleDefault;
+}
+- (BOOL)prefersStatusBarHidden {
+    UIViewController *vc = [self topReferenceController];
+    return vc ? vc.prefersStatusBarHidden : NO;
+}
+- (BOOL)prefersHomeIndicatorAutoHidden {
+    UIViewController *vc = [self topReferenceController];
+    return vc ? vc.prefersHomeIndicatorAutoHidden : NO;
+}
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    UIViewController *vc = self.referenceWindow.rootViewController;
+    return vc ? vc.supportedInterfaceOrientations : UIInterfaceOrientationMaskAll;
+}
+@end
+
+@implementation SLOverlayWindow
+- (BOOL)_canAffectStatusBarAppearance { return NO; }
+- (BOOL)_canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeKeyWindow { return NO; }
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (!self.overlayInteractive || self.hidden || self.alpha < 0.01) return NO;
+    UIView *host = self.rootViewController.view;
+    if (!host || host.hidden || host.alpha < 0.01) return NO;
+    for (UIView *child in host.subviews) {
+        if (child.hidden || child.alpha < 0.01 || !child.userInteractionEnabled) continue;
+        CGPoint local = [self convertPoint:point toView:child];
+        if ([child pointInside:local withEvent:event]) return YES;
+    }
+    return NO;
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (![self pointInside:point withEvent:event]) return nil;
+    UIView *hit = [super hitTest:point withEvent:event];
+    return (hit == self || hit == self.rootViewController.view) ? nil : hit;
+}
+@end
+
 @implementation SLControls {
+    SLOverlayWindow *_overlayWindow;
+    SLOverlayController *_overlayController;
     UIButton *_mic, *_camera;
     __weak UILabel *_micCaption;
     __weak UIButton *_freezeRow, *_delayRow;
@@ -101,13 +171,13 @@ static UIWindow *SLBestTargetWindowInScene(UIWindowScene *scene) {
     CGFloat _keyboard;
     BOOL _right;
     BOOL _cameraOpen;
-    BOOL _raising;
     NSInteger _lastState;
     SLBarVisibility _visibility;
     uint64_t _autoHideGraceNS;
     BOOL _inBackground;
     BOOL _dragging;
     BOOL _visible;
+    BOOL _hasTargetWindow;
 }
 
 - (instancetype)init {
@@ -131,6 +201,7 @@ static UIWindow *SLBestTargetWindowInScene(UIWindowScene *scene) {
         return YES;
     };
     [_host addSubview:self];
+    _overlayController = [[SLOverlayController alloc] initWithHost:_host];
     _visibility = visibility;
     _autoHideGraceNS = 3000000000ull;
     _right = YES;
@@ -197,7 +268,7 @@ static UIWindow *SLBestTargetWindowInScene(UIWindowScene *scene) {
 }
 
 - (void)position {
-    if (!self.superview || CGRectIsEmpty(self.superview.bounds)) return;
+    if (_dragging || !self.superview || CGRectIsEmpty(self.superview.bounds)) return;
     CGRect area = [self travel];
     self.center = CGPointMake(_right ? CGRectGetMaxX(area) : CGRectGetMinX(area),
                               CGRectGetMinY(area) + _fraction * area.size.height);
@@ -591,26 +662,32 @@ static UIWindow *SLBestTargetWindowInScene(UIWindowScene *scene) {
 
 - (void)updateVisibilityAnimated:(BOOL)animated {
     BOOL keepVisible = [self shouldKeepVisible];
-    BOOL desiredVisible = !_inBackground && keepVisible;
-
-    if (!desiredVisible && _visibility == SLBarVisibilityAuto && !_inBackground) {
+    if (!keepVisible && _visibility == SLBarVisibilityAuto && !_inBackground) {
         SLRearmCaptureEdge();
         keepVisible = [self shouldKeepVisible];
-        if (keepVisible) {
-            SLNotifyCaptureEdge();
-            desiredVisible = YES;
-        }
+        if (keepVisible) SLNotifyCaptureEdge();
     }
+    if (keepVisible && !_inBackground && !_hasTargetWindow) [self attachBestWindow];
+    BOOL desiredVisible = !_inBackground && _hasTargetWindow && keepVisible;
 
     if (desiredVisible) {
         if (!_visible) {
-            BOOL wasHidden = _host.hidden;
+            BOOL wasHidden = _host.hidden || !_overlayWindow || _overlayWindow.hidden;
             _visible = YES;
             if (wasHidden) _host.alpha = 0;
             _host.hidden = NO;
             [self attachBestWindow];
+            if (!_hasTargetWindow) {
+                _visible = NO;
+                _host.alpha = 0;
+                _host.hidden = YES;
+                return;
+            }
+            if (_overlayWindow) {
+                _overlayWindow.overlayInteractive = YES;
+                _overlayWindow.hidden = NO;
+            }
             [self position];
-            [_host.superview bringSubviewToFront:_host];
             NSTimeInterval duration = (animated && !UIAccessibilityIsReduceMotionEnabled()) ? 0.18 : 0;
             if (duration > 0) {
                 [UIView animateWithDuration:duration
@@ -622,8 +699,12 @@ static UIWindow *SLBestTargetWindowInScene(UIWindowScene *scene) {
                 [_host.layer removeAllAnimations];
                 _host.alpha = 1;
             }
-        } else if (_host.hidden || _host.alpha < 1) {
+        } else if (_host.hidden || _host.alpha < 1 || (_overlayWindow && _overlayWindow.hidden)) {
             _host.hidden = NO;
+            if (_overlayWindow) {
+                _overlayWindow.overlayInteractive = YES;
+                _overlayWindow.hidden = NO;
+            }
             NSTimeInterval duration = (animated && !UIAccessibilityIsReduceMotionEnabled()) ? 0.18 : 0;
             if (duration > 0) {
                 [UIView animateWithDuration:duration
@@ -640,15 +721,18 @@ static UIWindow *SLBestTargetWindowInScene(UIWindowScene *scene) {
     }
 
     if (!_visible) {
-        if (!animated && !_host.hidden) {
+        if (!animated && (!_host.hidden || (_overlayWindow && !_overlayWindow.hidden))) {
             [_host.layer removeAllAnimations];
             _host.alpha = 0;
             _host.hidden = YES;
+            _overlayWindow.overlayInteractive = NO;
+            _overlayWindow.hidden = YES;
         }
         return;
     }
 
     _visible = NO;
+    _overlayWindow.overlayInteractive = NO;
     NSTimeInterval duration = (animated && !UIAccessibilityIsReduceMotionEnabled()) ? 0.18 : 0;
     if (duration > 0) {
         __weak SLControls *weak = self;
@@ -658,13 +742,16 @@ static UIWindow *SLBestTargetWindowInScene(UIWindowScene *scene) {
                          animations:^{ self->_host.alpha = 0; }
                          completion:^(BOOL finished) {
                              SLControls *controls = weak;
-                             if (controls && !controls->_visible)
+                             if (controls && !controls->_visible) {
                                  controls->_host.hidden = YES;
+                                 controls->_overlayWindow.hidden = YES;
+                             }
                          }];
     } else {
         [_host.layer removeAllAnimations];
         _host.alpha = 0;
         _host.hidden = YES;
+        _overlayWindow.hidden = YES;
     }
 }
 
@@ -765,33 +852,41 @@ static UIWindow *SLBestTargetWindowInScene(UIWindowScene *scene) {
     }
 }
 
-- (void)scheduleRaise:(UIWindow *)window {
-    if (_raising || _host.hidden || _host.superview != window) return;
-    _raising = YES;
-    __weak SLControls *weak = self;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        SLControls *controls = weak;
-        if (!controls) return;
-        controls->_raising = NO;
-        if (!controls->_host.hidden && controls->_host.superview == window &&
-            window.subviews.lastObject != controls->_host)
-            [window bringSubviewToFront:controls->_host];
-    });
-}
-
 - (void)attach:(UIWindow *)window {
     if (!SLIsEligibleWindow(window)) return;
-    if (_host.superview == window) {
-        if (!_host.hidden && window.subviews.lastObject != _host)
-            [window bringSubviewToFront:_host];
+    _hasTargetWindow = YES;
+    UIWindowScene *scene = window.windowScene;
+    UIWindowLevel level = MIN(UIWindowLevelAlert - 0.1, MAX(UIWindowLevelNormal + 10, window.windowLevel + 1));
+    if (!_overlayWindow) {
+        _overlayWindow = scene ? [[SLOverlayWindow alloc] initWithWindowScene:scene]
+                               : [[SLOverlayWindow alloc] initWithFrame:window.bounds];
+        _overlayWindow.backgroundColor = UIColor.clearColor;
+        _overlayWindow.opaque = NO;
+        _overlayWindow.rootViewController = _overlayController;
+        _overlayWindow.windowLevel = level;
+        _overlayWindow.overlayInteractive = _visible;
+        _overlayWindow.hidden = !_visible;
+        _overlayController.referenceWindow = window;
+        [_overlayWindow layoutIfNeeded];
+        [self position];
         return;
     }
-    [self closeChoices];
-    _keyboard = 0;
-    _host.frame = window.bounds;
-    [window addSubview:_host];
-    if (!_host.hidden) [window bringSubviewToFront:_host];
-    [self position];
+    BOOL movedScene = (scene && _overlayWindow.windowScene != scene);
+    if (movedScene) {
+        [self closeChoices];
+        _keyboard = 0;
+        _overlayWindow.windowScene = scene;
+    }
+    if (fabs(_overlayWindow.windowLevel - level) > 0.001)
+        _overlayWindow.windowLevel = level;
+    _overlayController.referenceWindow = window;
+    BOOL revealed = (_visible && _overlayWindow.hidden);
+    if (revealed) {
+        _overlayWindow.overlayInteractive = YES;
+        _overlayWindow.hidden = NO;
+    }
+    if ((movedScene || revealed) && !_dragging)
+        [self position];
 }
 
 - (BOOL)attachScene:(UIScene *)scene state:(UISceneActivationState)state excluding:(UIWindow *)excluded {
@@ -800,7 +895,7 @@ static UIWindow *SLBestTargetWindowInScene(UIWindowScene *scene) {
                               : SLBestTargetWindowInScene((UIWindowScene *)scene);
     if (!best) return NO;
     [self attach:best];
-    return _host.superview == best;
+    return _overlayWindow != nil && (!best.windowScene || _overlayWindow.windowScene == best.windowScene);
 }
 
 - (BOOL)attachBestWindowPreferring:(UIScene *)preferred excluding:(UIWindow *)excluded excludingScene:(UIScene *)excludedScene {
@@ -818,20 +913,26 @@ static UIWindow *SLBestTargetWindowInScene(UIWindowScene *scene) {
                 return YES;
         }
     }
+    _hasTargetWindow = NO;
+    _dragging = NO;
+    [self closeChoices];
+    _overlayController.referenceWindow = nil;
+    _overlayWindow.overlayInteractive = NO;
+    _overlayWindow.hidden = YES;
     return NO;
 }
 
 - (void)attachBestWindow {
-    [self attachBestWindowPreferring:_host.window.windowScene excluding:nil excludingScene:nil];
+    [self attachBestWindowPreferring:_overlayWindow.windowScene excluding:nil excludingScene:nil];
 }
 
 - (void)windowChanged:(UIWindow *)window hidden:(BOOL)hidden {
-    if (_inBackground) return;
+    if (_inBackground || [window isKindOfClass:SLOverlayWindow.class]) return;
     UIWindowScene *preferred = [window isKindOfClass:UIWindow.class] ? window.windowScene : nil;
-    if (_host.window.windowScene &&
-        _host.window.windowScene.activationState == UISceneActivationStateForegroundActive &&
-        preferred != _host.window.windowScene) {
-        preferred = _host.window.windowScene;
+    if (_overlayWindow.windowScene &&
+        _overlayWindow.windowScene.activationState == UISceneActivationStateForegroundActive &&
+        preferred != _overlayWindow.windowScene) {
+        preferred = _overlayWindow.windowScene;
     }
     [self attachBestWindowPreferring:preferred excluding:hidden ? window : nil excludingScene:nil];
     [self refresh];
@@ -840,20 +941,19 @@ static UIWindow *SLBestTargetWindowInScene(UIWindowScene *scene) {
 - (void)activeScene:(UIScene *)preferred {
     _inBackground = NO;
     [self attachBestWindowPreferring:preferred excluding:nil excludingScene:nil];
-    if (!_host.hidden) [_host.superview bringSubviewToFront:_host];
     [self position];
     [self refreshAnimated:NO];
 }
 
-- (void)sceneLeft:(UIScene *)scene {
-    if (_host.window.windowScene != scene) return;
+- (void)sceneLeft:(UIScene *)scene disconnected:(BOOL)disconnected {
+    if (_overlayWindow.windowScene != scene) return;
     if ([self attachBestWindowPreferring:nil excluding:nil excludingScene:scene]) {
-        if (!_host.hidden) [_host.superview bringSubviewToFront:_host];
         [self position];
         [self refreshAnimated:NO];
         return;
     }
     [self background];
+    if (disconnected) _overlayWindow.windowScene = nil;
 }
 
 - (void)keyboardChanged:(NSNotification *)note hiding:(BOOL)hiding {
@@ -900,19 +1000,10 @@ static UIWindow *SLBestTargetWindowInScene(UIWindowScene *scene) {
 @end
 
 static SLControls *activeControls;
-static void (*originalDidAddSubview)(id, SEL, UIView *);
 static dispatch_source_t captureWakeSource;
 
 static void CaptureActivityObserved(void) {
     if (captureWakeSource) dispatch_source_merge_data(captureWakeSource, 1);
-}
-
-static void WindowDidAddSubview(UIWindow *self, SEL cmd, UIView *subview) {
-    originalDidAddSubview(self, cmd, subview);
-    SLControls *controls = activeControls;
-    if (controls && controls->_host && !controls->_host.hidden &&
-        controls->_host.superview == self && subview != controls->_host)
-        [controls scheduleRaise:self];
 }
 
 void SLShowControlsWithVisibility(SLBarVisibility visibility) {
@@ -925,13 +1016,6 @@ void SLShowControlsWithVisibility(SLBarVisibility visibility) {
         });
         dispatch_resume(captureWakeSource);
         SLSetCaptureObserver(CaptureActivityObserved);
-        Method method = class_getInstanceMethod(UIWindow.class, @selector(didAddSubview:));
-        if (method) {
-            originalDidAddSubview = (void (*)(id, SEL, UIView *))method_getImplementation(method);
-            if (!class_addMethod(UIWindow.class, @selector(didAddSubview:),
-                                 (IMP)WindowDidAddSubview, method_getTypeEncoding(method)))
-                method_setImplementation(method, (IMP)WindowDidAddSubview);
-        }
         SLControls *controls = activeControls;
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         [center addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
@@ -949,10 +1033,12 @@ void SLShowControlsWithVisibility(SLBarVisibility visibility) {
         [center addObserverForName:UISceneDidActivateNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
             [controls activeScene:note.object];
         }];
-        for (NSString *event in @[UISceneDidEnterBackgroundNotification, UISceneDidDisconnectNotification])
-            [center addObserverForName:event object:nil queue:nil usingBlock:^(NSNotification *note) {
-                [controls sceneLeft:note.object];
-            }];
+        [center addObserverForName:UISceneDidEnterBackgroundNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+            [controls sceneLeft:note.object disconnected:NO];
+        }];
+        [center addObserverForName:UISceneDidDisconnectNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+            [controls sceneLeft:note.object disconnected:YES];
+        }];
         [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
             [controls background];
         }];

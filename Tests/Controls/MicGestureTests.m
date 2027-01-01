@@ -105,4 +105,24 @@
     [app.buttons[@"Restore both"] tap];
     XCTAssertEqualObjects(mic.value, @"Unchanged");
 }
+
+- (void)testRealTouchRoutingOverCustomHitTestWindow {
+    self.continueAfterFailure = NO;
+    XCUIApplication *app = [XCUIApplication new];
+    app.launchArguments = @[@"-swallowingWindow"];
+    [app launch];
+    XCUIElement *mic = app.buttons[@"Stillline microphone"];
+    XCUIElement *hostAction = app.buttons[@"Host action"];
+    XCTAssertTrue([mic waitForExistenceWithTimeout:10]);
+    XCTAssertTrue([hostAction waitForExistenceWithTimeout:5]);
+    XCTAssertEqualObjects(hostAction.value, @"0");
+    // Real touch on overlay button works even when host window overrides hitTest.
+    [mic tap];
+    XCTAssertEqualObjects(mic.value, @"Silence requested. Waiting for audio.");
+    // Real touch outside the 122x50 bar passes cleanly through to the host app.
+    [hostAction tap];
+    XCTAssertEqualObjects(hostAction.value, @"1");
+    [mic tap];
+    XCTAssertEqualObjects(mic.value, @"Unchanged");
+}
 @end

@@ -15,16 +15,22 @@ static UIButton *FindButton(UIView *view, NSString *name) {
     return nil;
 }
 
-static UIView *FindOverlayHost(UIWindow *window) {
-    for (UIView *child in window.subviews) {
-        if ([NSStringFromClass(child.class) isEqualToString:@"SLHost"])
-            return child;
-    }
+static UIWindow *FindOverlayWindow(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes)
+        if ([scene isKindOfClass:UIWindowScene.class])
+            for (UIWindow *window in ((UIWindowScene *)scene).windows)
+                if ([NSStringFromClass(window.class) isEqualToString:@"SLOverlayWindow"])
+                    return window;
     return nil;
 }
 
-static UIView *FindOverlayBar(UIWindow *window) {
-    UIView *overlayHost = FindOverlayHost(window);
+static UIView *FindOverlayHost(UIWindow *overlayWindow) {
+    UIView *view = overlayWindow.rootViewController.view;
+    return [NSStringFromClass(view.class) isEqualToString:@"SLHost"] ? view : nil;
+}
+
+static UIView *FindOverlayBar(UIWindow *overlayWindow) {
+    UIView *overlayHost = FindOverlayHost(overlayWindow);
     for (UIView *child in overlayHost.subviews) {
         if ([child isKindOfClass:UIVisualEffectView.class] &&
             CGSizeEqualToSize(child.bounds.size, CGSizeMake(122, 50)))
@@ -33,11 +39,22 @@ static UIView *FindOverlayBar(UIWindow *window) {
     return nil;
 }
 
+// Simulates apps like Telegram whose UIWindow subclass overrides hitTest:withEvent:
+// to route only through its own view hierarchy, ignoring arbitrary window subviews.
+@interface SLSwallowingWindow : UIWindow
+@end
+@implementation SLSwallowingWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    return self.rootViewController.view;
+}
+@end
+
 @interface ControlTests : XCTestCase
 @end
 
 @implementation ControlTests {
     CGRect _initialBounds;
+    CGRect _initialOverlayBounds;
     UIWindow *_mainWindow;
     NSMutableArray<UIWindow *> *_extraWindows;
 }
@@ -45,12 +62,14 @@ static UIView *FindOverlayBar(UIWindow *window) {
 - (void)setUp {
     [super setUp];
     _extraWindows = [NSMutableArray new];
-    _mainWindow = self.host;
+    _mainWindow = self.appWindow;
     if (_mainWindow) _initialBounds = _mainWindow.bounds;
     SLSetSilence(NO);
     SLSetMicMode(SLMicClean, 0, 0);
     [SLCamera() applyMode:SLLive delay:0 fps:0];
     SLControlsConfigureForTesting(SLBarVisibilityAlways, 3000000000ull);
+    UIWindow *overlay = self.host;
+    if (overlay) _initialOverlayBounds = overlay.bounds;
 }
 
 - (void)tearDown {
@@ -66,19 +85,25 @@ static UIView *FindOverlayBar(UIWindow *window) {
     [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardWillHideNotification
                                                       object:nil
                                                     userInfo:@{UIKeyboardAnimationDurationUserInfoKey: @0}];
-    UIWindow *host = _mainWindow ?: self.host;
-    if (host) {
+    UIWindow *app = _mainWindow ?: self.appWindow;
+    if (app) {
         if (!CGRectIsEmpty(_initialBounds)) {
-            host.bounds = _initialBounds;
-            [host layoutIfNeeded];
+            app.bounds = _initialBounds;
+            [app layoutIfNeeded];
         }
-        if (host.rootViewController.presentedViewController) {
+        if (app.rootViewController.presentedViewController) {
             XCTestExpectation *dismissed = [self expectationWithDescription:@"dismiss modal"];
-            [host.rootViewController dismissViewControllerAnimated:NO completion:^{ [dismissed fulfill]; }];
+            [app.rootViewController dismissViewControllerAnimated:NO completion:^{ [dismissed fulfill]; }];
             [self waitForExpectations:@[dismissed] timeout:2];
         }
-        for (UIView *v in host.subviews)
-            if ([v accessibilityPerformEscape]) break;
+    }
+    UIWindow *overlay = self.host;
+    if (overlay) {
+        if (!CGRectIsEmpty(_initialOverlayBounds)) {
+            overlay.bounds = _initialOverlayBounds;
+            [overlay layoutIfNeeded];
+        }
+        [FindOverlayHost(overlay) accessibilityPerformEscape];
     }
     SLSetSilence(NO);
     SLSetMicMode(SLMicClean, 0, 0);
@@ -118,12 +143,17 @@ static UIView *FindOverlayBar(UIWindow *window) {
     SLControlsConfigureForTesting(SLBarVisibilityAuto, graceNS);
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
 }
-- (UIWindow *)host {
+- (UIWindow *)appWindow {
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes)
         if ([scene isKindOfClass:UIWindowScene.class])
             for (UIWindow *window in ((UIWindowScene *)scene).windows)
-                if (window.isKeyWindow) return window;
+                if (window.isKeyWindow && ![NSStringFromClass(window.class) isEqualToString:@"SLOverlayWindow"])
+                    return window;
     return nil;
+}
+
+- (UIWindow *)host {
+    return FindOverlayWindow();
 }
 
 - (void)press:(NSString *)name {
@@ -342,14 +372,16 @@ static UIView *FindOverlayBar(UIWindow *window) {
 }
 
 - (void)testOverlayStaysAbovePresentedViewController {
+    UIWindow *app = self.appWindow;
     UIWindow *window = self.host;
     UIViewController *modal = [UIViewController new];
     modal.modalPresentationStyle = UIModalPresentationFullScreen;
     modal.view.backgroundColor = UIColor.blackColor;
     XCTestExpectation *presented = [self expectationWithDescription:@"present modal"];
-    [window.rootViewController presentViewController:modal animated:NO completion:^{ [presented fulfill]; }];
+    [app.rootViewController presentViewController:modal animated:NO completion:^{ [presented fulfill]; }];
     [self waitForExpectations:@[presented] timeout:2];
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    XCTAssertFalse(window.isKeyWindow);
     [self press:@"Stillline microphone"];
     XCTAssertTrue(SLSilenceRequested());
     [self press:@"Stillline camera"];
@@ -372,11 +404,7 @@ static UIView *FindOverlayBar(UIWindow *window) {
     XCTAssertNotNil(scroll);
     XCTAssertTrue(scroll.scrollEnabled);
     XCTAssertTrue([scroll touchesShouldCancelInContentView:live]);
-    BOOL escaped = NO;
-    for (UIView *child in window.subviews) {
-        if ([child accessibilityPerformEscape]) { escaped = YES; break; }
-    }
-    XCTAssertTrue(escaped);
+    XCTAssertTrue([FindOverlayHost(window) accessibilityPerformEscape]);
     XCTAssertNil(FindButton(window, @"Live"));
 }
 
@@ -391,10 +419,12 @@ static UIView *FindOverlayBar(UIWindow *window) {
 
     UIView *overlayHost = FindOverlayHost(window);
     XCTAssertNotNil(overlayHost);
+    XCTAssertTrue(window.hidden);
     XCTAssertTrue(overlayHost.hidden);
     XCTAssertNil(FindButton(window, @"Stillline microphone"));
     XCTAssertNil(FindButton(window, @"Stillline camera"));
-    XCTAssertEqual([window hitTest:barCenter withEvent:nil], window.rootViewController.view);
+    XCTAssertFalse([window pointInside:barCenter withEvent:nil]);
+    XCTAssertNil([window hitTest:barCenter withEvent:nil]);
 }
 
 - (void)testAutoShowRevealsOnCaptureAndHidesAfterGrace {
@@ -403,23 +433,30 @@ static UIView *FindOverlayBar(UIWindow *window) {
 
     UIView *overlayHost = FindOverlayHost(window);
     XCTAssertNotNil(overlayHost);
+    XCTAssertTrue(window.hidden);
     XCTAssertTrue(overlayHost.hidden);
 
     [self feedVideoFrame];
     XCTAssertTrue([self waitUntil:1.0 condition:^BOOL {
-        return !overlayHost.hidden && FindButton(window, @"Stillline microphone") != nil;
+        return !window.hidden && !overlayHost.hidden && FindButton(window, @"Stillline microphone") != nil;
     }], @"Auto-show did not reveal on capture activity");
     XCTAssertGreaterThan(overlayHost.alpha, 0.99);
+    XCTAssertFalse(window.isKeyWindow);
+    XCTAssertTrue(self.appWindow.isKeyWindow);
 
     UIButton *mic = FindButton(window, @"Stillline microphone");
     CGPoint micCenter = [mic.superview convertPoint:mic.center toView:window];
     XCTAssertEqual([window hitTest:micCenter withEvent:nil], mic);
+    CGPoint outside = CGPointMake(15, 20);
+    XCTAssertFalse([window pointInside:outside withEvent:nil]);
+    XCTAssertNil([window hitTest:outside withEvent:nil]);
 
     XCTAssertTrue([self waitUntil:2.0 condition:^BOOL {
-        return overlayHost.hidden;
+        return window.hidden && overlayHost.hidden;
     }], @"Auto-show did not hide after grace expired");
     XCTAssertNil(FindButton(window, @"Stillline microphone"));
-    XCTAssertEqual([window hitTest:micCenter withEvent:nil], window.rootViewController.view);
+    XCTAssertFalse([window pointInside:micCenter withEvent:nil]);
+    XCTAssertNil([window hitTest:micCenter withEvent:nil]);
 }
 
 - (void)testAutoShowNeverHidesOrUnmutesWhileMuted {
@@ -518,72 +555,164 @@ static UIView *FindOverlayBar(UIWindow *window) {
 }
 
 - (void)testElevatedCallWindowAttractsOverlayAndHidingReturnsIt {
-    UIWindow *normalWindow = self.host;
-    XCTAssertNotNil(FindOverlayHost(normalWindow));
+    UIWindow *appWindow = self.appWindow;
+    UIWindow *overlay = self.host;
+    XCTAssertNotNil(overlay);
+    UIWindowLevel baseLevel = overlay.windowLevel;
 
-    UIWindow *callWindow = [[UIWindow alloc] initWithWindowScene:normalWindow.windowScene];
-    callWindow.frame = normalWindow.bounds;
-    callWindow.windowLevel = UIWindowLevelNormal + 5;
+    UIWindow *callWindow = [[UIWindow alloc] initWithWindowScene:appWindow.windowScene];
+    callWindow.frame = appWindow.bounds;
+    callWindow.windowLevel = UIWindowLevelStatusBar - 0.001;
     callWindow.rootViewController = [UIViewController new];
     callWindow.rootViewController.view.backgroundColor = UIColor.darkGrayColor;
     [_extraWindows addObject:callWindow];
     callWindow.hidden = NO;
 
     XCTAssertTrue([self waitUntil:1.0 condition:^BOOL {
-        return FindOverlayHost(callWindow) != nil && FindOverlayHost(normalWindow) == nil;
-    }], @"Elevated call window did not attract overlay host");
+        return overlay.windowLevel > callWindow.windowLevel && overlay.windowLevel < UIWindowLevelAlert;
+    }], @"Elevated call window did not raise overlay window level");
 
-    [callWindow layoutIfNeeded];
-    UIButton *mic = FindButton(callWindow, @"Stillline microphone");
+    [overlay layoutIfNeeded];
+    UIButton *mic = FindButton(overlay, @"Stillline microphone");
     XCTAssertNotNil(mic);
-    CGPoint micCenter = [mic.superview convertPoint:mic.center toView:callWindow];
-    XCTAssertEqual([callWindow hitTest:micCenter withEvent:nil], mic);
+    CGPoint micCenter = [mic.superview convertPoint:mic.center toView:overlay];
+    XCTAssertEqual([overlay hitTest:micCenter withEvent:nil], mic);
 
     callWindow.hidden = YES;
     XCTAssertTrue([self waitUntil:1.0 condition:^BOOL {
-        return FindOverlayHost(normalWindow) != nil && FindOverlayHost(callWindow) == nil;
-    }], @"Hiding elevated call window did not return overlay host to normal window");
+        return fabs(overlay.windowLevel - baseLevel) < 0.01;
+    }], @"Hiding elevated call window did not restore overlay window level");
+}
+
+- (void)testOverlayHandlesTouchesOverCustomHitTestWindow {
+    UIWindow *appWindow = self.appWindow;
+    UIWindow *overlay = self.host;
+    XCTAssertNotNil(overlay);
+
+    SLSwallowingWindow *telegramWindow = [[SLSwallowingWindow alloc] initWithWindowScene:appWindow.windowScene];
+    telegramWindow.frame = appWindow.bounds;
+    telegramWindow.windowLevel = UIWindowLevelNormal + 2;
+    telegramWindow.rootViewController = [UIViewController new];
+    [_extraWindows addObject:telegramWindow];
+    telegramWindow.hidden = NO;
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+
+    XCTAssertGreaterThan(overlay.windowLevel, telegramWindow.windowLevel);
+    // Overlay must stay in its own pass-through window rather than injecting into telegramWindow.
+    for (UIView *subview in telegramWindow.subviews)
+        XCTAssertFalse([NSStringFromClass(subview.class) isEqualToString:@"SLHost"]);
+
+    UIButton *mic = FindButton(overlay, @"Stillline microphone");
+    XCTAssertNotNil(mic);
+    CGPoint micCenter = [mic.superview convertPoint:mic.center toView:overlay];
+    XCTAssertTrue([overlay pointInside:micCenter withEvent:nil]);
+    XCTAssertEqual([overlay hitTest:micCenter withEvent:nil], mic);
+    [self press:@"Stillline microphone"];
+    XCTAssertTrue(SLSilenceRequested());
+
+    CGPoint outside = CGPointMake(15, 20);
+    XCTAssertFalse([overlay pointInside:outside withEvent:nil]);
+    XCTAssertNil([overlay hitTest:outside withEvent:nil]);
+
+    [self press:@"Stillline camera"];
+    XCTAssertNotNil(FindButton(overlay, @"Freeze"));
+    XCTAssertTrue([overlay pointInside:outside withEvent:nil]);
+    UIView *backdrop = [overlay hitTest:outside withEvent:nil];
+    XCTAssertTrue([backdrop isKindOfClass:UIControl.class]);
+    [(UIControl *)backdrop sendActionsForControlEvents:UIControlEventTouchUpInside];
+    XCTAssertNil(FindButton(overlay, @"Freeze"));
+
+    // Overlay must refuse key window even after switching key windows.
+    [telegramWindow makeKeyAndVisible];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+    if (@available(iOS 15.0, *)) {
+        XCTAssertFalse(overlay.canBecomeKeyWindow);
+    }
+    XCTAssertFalse(overlay.isKeyWindow);
+    XCTAssertTrue(telegramWindow.isKeyWindow);
+}
+
+- (void)testHidingLastEligibleWindowHidesOverlayAndClosesMenu {
+    UIWindow *appWindow = self.appWindow;
+    UIWindow *overlay = self.host;
+    XCTAssertNotNil(appWindow);
+    XCTAssertNotNil(overlay);
+    XCTAssertFalse(overlay.hidden);
+
+    [self press:@"Stillline camera"];
+    XCTAssertNotNil(FindButton(overlay, @"Freeze"));
+
+    appWindow.hidden = YES;
+    XCTAssertTrue([self waitUntil:1.0 condition:^BOOL {
+        return overlay.hidden;
+    }], @"Overlay remained visible after last eligible app window hid");
+    XCTAssertFalse([overlay pointInside:CGPointMake(15, 20) withEvent:nil]);
+    XCTAssertNil(FindButton(overlay, @"Freeze"));
+
+    appWindow.hidden = NO;
+    [appWindow makeKeyAndVisible];
+    XCTAssertTrue([self waitUntil:1.0 condition:^BOOL {
+        return !overlay.hidden && FindButton(overlay, @"Stillline microphone") != nil;
+    }], @"Overlay did not reappear when app window became visible again");
+    XCTAssertNil(FindButton(overlay, @"Freeze"));
+}
+
+- (void)testTickDoesNotSnapBarMidDrag {
+    UIWindow *overlay = self.host;
+    UIView *bar = FindOverlayBar(overlay);
+    XCTAssertNotNil(bar);
+
+    // Move bar into the middle of the screen while _dragging is YES, then wait
+    // past the 350 ms timer tick to verify attachBestWindow does not snap it back.
+    [self press:@"Stillline microphone"]; // starts the 350 ms timer
+    [bar setValue:@YES forKey:@"_dragging"];
+    CGPoint mid = CGPointMake(CGRectGetMidX(overlay.bounds), CGRectGetMidY(overlay.bounds));
+    bar.center = mid;
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.55]];
+    XCTAssertEqualWithAccuracy(bar.center.x, mid.x, 0.5, @"Timer tick snapped bar horizontally mid-drag");
+    XCTAssertEqualWithAccuracy(bar.center.y, mid.y, 0.5, @"Timer tick snapped bar vertically mid-drag");
+    [bar setValue:@NO forKey:@"_dragging"];
 }
 
 - (void)testTinyPiPAndAlertWindowsAreIgnored {
-    UIWindow *normalWindow = self.host;
-    XCTAssertNotNil(FindOverlayHost(normalWindow));
+    UIWindow *appWindow = self.appWindow;
+    UIWindow *overlay = self.host;
+    XCTAssertNotNil(overlay);
+    UIWindowLevel baseLevel = overlay.windowLevel;
 
-    UIWindow *pipWindow = [[UIWindow alloc] initWithWindowScene:normalWindow.windowScene];
+    UIWindow *pipWindow = [[UIWindow alloc] initWithWindowScene:appWindow.windowScene];
     pipWindow.frame = CGRectMake(20, 40, 120, 180);
-    pipWindow.windowLevel = UIWindowLevelNormal + 5;
+    pipWindow.windowLevel = UIWindowLevelStatusBar - 1;
     pipWindow.rootViewController = [UIViewController new];
     [_extraWindows addObject:pipWindow];
     pipWindow.hidden = NO;
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
 
-    XCTAssertNotNil(FindOverlayHost(normalWindow), @"Tiny PiP window should not steal overlay host");
-    XCTAssertNil(FindOverlayHost(pipWindow));
+    XCTAssertEqualWithAccuracy(overlay.windowLevel, baseLevel, 0.01, @"Tiny PiP window should not raise overlay");
     pipWindow.hidden = YES;
 
-    UIWindow *alertWindow = [[UIWindow alloc] initWithWindowScene:normalWindow.windowScene];
-    alertWindow.frame = normalWindow.bounds;
+    UIWindow *alertWindow = [[UIWindow alloc] initWithWindowScene:appWindow.windowScene];
+    alertWindow.frame = appWindow.bounds;
     alertWindow.windowLevel = UIWindowLevelAlert;
     alertWindow.rootViewController = [UIViewController new];
     [_extraWindows addObject:alertWindow];
     [alertWindow makeKeyAndVisible];
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
 
-    XCTAssertNotNil(FindOverlayHost(normalWindow), @"Alert window should not steal overlay host");
-    XCTAssertNil(FindOverlayHost(alertWindow));
+    XCTAssertLessThan(overlay.windowLevel, alertWindow.windowLevel, @"Overlay must stay below alert windows");
+    XCTAssertEqualWithAccuracy(overlay.windowLevel, baseLevel, 0.01, @"Alert window should not raise overlay");
     alertWindow.hidden = YES;
 
-    UIWindow *nonInteractiveWindow = [[UIWindow alloc] initWithWindowScene:normalWindow.windowScene];
-    nonInteractiveWindow.frame = normalWindow.bounds;
-    nonInteractiveWindow.windowLevel = UIWindowLevelNormal + 5;
+    UIWindow *nonInteractiveWindow = [[UIWindow alloc] initWithWindowScene:appWindow.windowScene];
+    nonInteractiveWindow.frame = appWindow.bounds;
+    nonInteractiveWindow.windowLevel = UIWindowLevelStatusBar - 1;
     nonInteractiveWindow.userInteractionEnabled = NO;
     nonInteractiveWindow.rootViewController = [UIViewController new];
     [_extraWindows addObject:nonInteractiveWindow];
     nonInteractiveWindow.hidden = NO;
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
 
-    XCTAssertNotNil(FindOverlayHost(normalWindow), @"Non-interactive overlay window should not steal overlay host");
-    XCTAssertNil(FindOverlayHost(nonInteractiveWindow));
+    XCTAssertEqualWithAccuracy(overlay.windowLevel, baseLevel, 0.01, @"Non-interactive window should not raise overlay");
 }
 
 - (void)testFloatingKeyboardDoesNotPushBarUp {
