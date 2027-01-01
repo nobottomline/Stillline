@@ -5,8 +5,9 @@
 ## Verification
 
 - [ ] `Tests/run.sh` passes
+- [ ] `Tests/helper.sh` passes
 - [ ] `Tests/controls.sh` passes
-- [ ] `Tests/build.sh` passes (if `Makefile`, `control`, or packaging scripts changed)
+- [ ] `Tests/build.sh` passes (if `Makefile`, `control`, `Prefs/`, `Helper/`, or packaging scripts changed)
 - Device check (if any): <!-- e.g., none / rootless / rootful (device & OS) -->
 
 ## AI disclosure

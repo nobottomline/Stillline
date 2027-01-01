@@ -17,6 +17,8 @@ jobs:
           persist-credentials: false
       - name: Test synthetic audio and video
         run: Tests/run.sh
+      - name: Test filter helper CLI
+        run: Tests/helper.sh
       - name: Install XcodeGen
         run: command -v xcodegen || brew install xcodegen
       - name: Test the controls on a disposable simulator

@@ -2,7 +2,7 @@
 
 # Stillline
 
-Local microphone and camera effects for Zoom Workplace.
+Local microphone and camera effects for Zoom, Telegram, Discord, Teams, and any app you choose.
 
 [![Release](https://img.shields.io/github/v/release/nobottomline/Stillline?style=flat-square&color=4f46e5)](https://github.com/nobottomline/Stillline/releases)
 [![Checks](https://img.shields.io/github/actions/workflow/status/nobottomline/Stillline/checks.yml?branch=main&style=flat-square&label=checks)](https://github.com/nobottomline/Stillline/actions/workflows/checks.yml)
@@ -13,26 +13,35 @@ Local microphone and camera effects for Zoom Workplace.
 
 </div>
 
-Stillline adds a small floating bar inside Zoom (`us.zoom.videomeetings`) to
-freeze or delay your camera, simulate mic dropouts, or mute the microphone
-locally. Both **rootless** and **rootful** jailbreaks are supported and work.
-Everything runs in-process with no recordings, network traffic, or changes to
-Zoom's own mute and camera indicators.
+Stillline adds a small floating bar inside the apps you enable in **Settings →
+Stillline** to freeze or delay your camera, simulate mic dropouts, or mute the
+microphone locally. Both **rootless** and **rootful** jailbreaks are supported
+and work. Only selected apps load the tweak — unselected apps and system
+processes are never injected. Everything runs locally with no recordings,
+network traffic, or changes to the app's own mute and camera indicators.
 
 ## Use case
 
-Say you are in a Zoom class, test, or meeting where both your camera and
-microphone must stay on:
+Say you are in a Zoom class, test, or call (Zoom, Telegram, Discord, Teams,
+etc.) where both your camera and microphone must stay on:
 
 - **Silent mic, active icon:** tap the mic in Stillline to silence your audio
-  locally. Zoom still shows your mic as unmuted, while other participants hear
-  nothing.
+  locally. The app still shows your mic as unmuted, while other participants
+  hear nothing.
 - **Frozen or laggy camera:** hold a single frame with **Freeze**, or use
   **Random Freeze**, **Low FPS**, or **Delay** to make your video stutter and
   lag.
 - **Poor connection when speaking:** when you need to answer, turn on a mic
   dropout preset (**Light**, **Choppy**, or **Extreme**) alongside a laggy
   camera so both audio and video break up like a weak connection.
+
+## Settings
+
+Open **Settings → Stillline → Enabled Apps** to pick which apps load Stillline
+(Zoom is enabled by default). Restart an app after changing its selection. Under
+**Floating Bar → Visibility**, choose **Auto in messengers** (always shown in
+Zoom, auto-shown during mic/camera capture in other apps), **Always show**, or
+**Auto on capture**.
 
 ## Controls
 
@@ -43,7 +52,8 @@ Drag the bar to either edge. Tap outside a menu to close it.
 ### Microphone
 
 Tap the mic to toggle local silence. Hold the mic — or open **Camera → Mic FX** —
-for effects. Opening settings or changing an effect never unmutes a silenced mic.
+for effects. Opening settings, changing an effect, or auto-hiding never unmutes
+a silenced mic.
 
 | Mode | Effect |
 | --- | --- |
@@ -65,20 +75,24 @@ for effects. Opening settings or changing an effect never unmutes a silenced mic
 | Custom | Independent `0`–`3 s` delay (`0.5 s` steps) and `1`–`30 fps` |
 
 **Camera → Reset both** clears active effects (with a **Keep mic muted** option
-if silence is on). Modes persist across meetings until reset or Zoom exits.
+if silence is on). Modes persist across calls until reset or the app exits.
 
 **Indicators:** plain = passthrough, red = mic silenced, indigo = effect active,
 amber = waiting for buffers or unsupported format. Stillline is not a privacy
-tool — use Zoom's own mute and stop-video buttons when you need guarantees.
+tool — use the app's own mute and stop-video buttons when you need guarantees.
 
 ## Installation
 
 1. Download the `.deb` for your jailbreak from
    [Releases](https://github.com/nobottomline/Stillline/releases) and verify its
    checksum against `SHA256SUMS`.
-2. Quit Zoom, install the `.deb` in your package manager (Sileo, Zebra, Cydia,
-   etc.), and respring if prompted.
-3. Open Zoom. To uninstall, quit Zoom and remove Stillline in the package manager.
+2. Install the `.deb` in your package manager (Sileo, Zebra, Cydia, etc.) and
+   respring if prompted.
+   - Requires `PreferenceLoader` and `AltList` (`>= 1.0.11`). If your package
+     manager cannot find `AltList`, add `https://opa334.github.io/` and refresh
+     sources.
+3. Open **Settings → Stillline** to choose enabled apps, then reopen those apps.
+   To uninstall, remove Stillline in your package manager.
 
 | Target | Architecture | Loader |
 | --- | --- | --- |
@@ -92,15 +106,17 @@ packaging needs Theos (`THEOS` set), iPhoneOS 15.6 & 14.5 SDKs, `gmake`, and
 `dpkg`.
 
 ```sh
-Tests/run.sh       # Audio and video unit tests
+Tests/run.sh       # Audio, video, and config unit tests
+Tests/helper.sh    # Filter helper CLI validation and atomic write tests
 Tests/controls.sh  # UI and gesture tests on a disposable simulator
 Tests/build.sh     # Build and verify rootless and rootful .deb packages
 ```
 
 ## Tested on & notes
 
-- Tested on rootless and rootful jailbreaks (including iPadOS 14.4 rootful).
-- Targets Zoom Workplace (`us.zoom.videomeetings`); RootHide, sideloading, and
-  conflicts with other audio/camera tweaks are untested.
-- Local audio presets use pitch-based packet-loss concealment in memory; video
-  delay keeps independent copies within a 40 MiB pixel budget.
+- Tested on rootless and rootful jailbreaks (including iPadOS 14.4 rootful) with Zoom.
+- Other calling apps (Telegram, Discord, Teams, Meet, WhatsApp, etc.) can be
+  enabled in Settings; apps that use `RemoteIO`/`VoiceProcessingIO` or
+  `AVCaptureVideoDataOutput` work automatically, while Apple system calls
+  (FaceTime) and non-standard capture pipelines are not supported.
+- RootHide, sideloading, and conflicts with other audio/camera tweaks are untested.

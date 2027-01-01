@@ -1,8 +1,8 @@
 # Security Policy
 
-Stillline runs locally inside Zoom Workplace, makes no network
-connections, and writes no recordings or preferences to disk. It is **not** a
-privacy boundary—use Zoom's own mute and stop-video controls when you need
+Stillline runs locally inside the apps you explicitly enable in Settings, makes
+no network connections, and writes no recordings to disk. It is **not** a
+privacy boundary—use the app's own mute and stop-video controls when you need
 hard guarantees.
 
 ## Reporting a vulnerability

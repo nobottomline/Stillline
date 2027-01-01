@@ -10,10 +10,10 @@ body:
     id: versions
     attributes:
       label: Versions
-      description: Stillline version or commit, Zoom version, iOS/iPadOS, device model, jailbreak and tweak loader.
+      description: Stillline version or commit, target app & version, iOS/iPadOS, device model, jailbreak and tweak loader.
       placeholder: |
-        Stillline: 0.1.1 (or commit SHA)
-        Zoom:
+        Stillline: 0.2.0 (or commit SHA)
+        App & version:
         iOS / iPadOS:
         Device model:
         Jailbreak / loader:
