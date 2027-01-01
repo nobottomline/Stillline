@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 216" width="840" height="216" role="img" aria-labelledby="title desc">
+  <title id="title">Stillline controls</title>
+  <desc id="desc">Tap the microphone to toggle silence. Hold it for effects. Tap the camera for video settings or choose Mic FX there for audio settings.</desc>
+  <defs>
+    <linearGradient id="panel" x2="1" y2="1">
+      <stop stop-color="#29334c"/><stop offset="1" stop-color="#131824"/>
+    </linearGradient>
+    <linearGradient id="glass" x2="0" y2="1">
+      <stop stop-color="#343846"/><stop offset="1" stop-color="#202432"/>
+    </linearGradient>
+  </defs>
+  <rect width="840" height="216" rx="24" fill="url(#panel)"/>
+  <rect x="298" y="58" width="244" height="100" rx="50" stroke="#77809b" fill="url(#glass)"/>
+  <rect x="314" y="92" width="6" height="32" rx="3" fill="#fff" opacity=".45"/>
+  <g fill="white">
+    <rect x="376" y="86" width="16" height="27" rx="8"/>
+    <rect x="462" y="94" width="30" height="28" rx="6"/>
+    <path d="M496 102l13-8v28l-13-8z"/>
+  </g>
+  <g fill="none" stroke="white" stroke-width="4" stroke-linecap="round">
+    <path d="M370 105a14 14 0 0 0 28 0m-14 14v8m-7 0h14"/>
+  </g>
+  <path d="M266 108h32m244 0h38" stroke="#a8b9e9" stroke-width="1.5"/>
+  <g font-family="Helvetica Neue, Arial, sans-serif" font-size="21" fill="#f3f6ff">
+    <g text-anchor="end">
+      <text x="252" y="99">Tap to toggle silence</text>
+      <text x="252" y="132" fill="#c4d4ff">Hold for mic effects</text>
+    </g>
+    <text x="594" y="99">Tap for video</text>
+    <text x="594" y="132" fill="#c4d4ff">or choose Mic FX</text>
+  </g>
+</svg>

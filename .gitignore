@@ -1,0 +1,10 @@
+.theos/
+packages/
+.build/
+.DS_Store
+/compile_commands.json
+*.xcresult
+
+Tests/Controls/StilllineTests.xcodeproj/
+
+.reviews/

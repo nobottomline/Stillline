@@ -1,0 +1,43 @@
+name: Compatibility report
+description: Report a problem with the controls, microphone, camera or package.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use a private test meeting with consent. Omit names, meeting links,
+        device identifiers, personal recordings and full logs.
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions
+      description: Stillline version or commit, Zoom version, iPadOS, iPad model, jailbreak and tweak loader.
+      placeholder: |
+        Stillline: 0.1.0 (or commit SHA)
+        Zoom:
+        iPadOS:
+        iPad model:
+        Jailbreak / loader:
+    validations:
+      required: true
+  - type: dropdown
+    id: bootstrap
+    attributes:
+      label: Bootstrap
+      options:
+        - Rootless
+        - Rootful
+        - Other or unknown
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: What happened?
+      description: Include the selected mode, indicator color, audio route, steps and expected result.
+    validations:
+      required: true
+  - type: textarea
+    id: receiver
+    attributes:
+      label: What did the other participant hear or see?
+      description: Describe the receiving device separately. Say if you only checked the local preview.

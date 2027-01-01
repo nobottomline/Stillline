@@ -1,0 +1,10 @@
+Package: com.greatlove.stillline
+Name: Stillline
+Version: 0.1.0
+Architecture: iphoneos-arm
+Description: Local microphone and camera effects for Zoom on iPad.
+Homepage: https://github.com/nobottomline/Stillline
+Maintainer: nobottomline
+Author: nobottomline
+Section: Tweaks
+Depends: mobilesubstrate, firmware (>= 14.0)

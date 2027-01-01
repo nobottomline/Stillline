@@ -1,0 +1,46 @@
+name: StilllineTests
+settings:
+  base:
+    GENERATE_INFOPLIST_FILE: YES
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    TARGETED_DEVICE_FAMILY: "2"
+    HEADER_SEARCH_PATHS: "$(SRCROOT)/../../Sources"
+targets:
+  Harness:
+    type: application
+    platform: iOS
+    sources:
+      - Host.m
+      - ../../Sources/Controls.m
+      - ../../Sources/Video.m
+      - ../../Sources/Audio.m
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.greatlove.stillline.harness
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+  ControlTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - ControlTests.m
+    dependencies:
+      - target: Harness
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.greatlove.stillline.controls
+  MicGestureTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - MicGestureTests.m
+    dependencies:
+      - target: Harness
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.greatlove.stillline.gestures
+      TEST_TARGET_NAME: Harness
+schemes:
+  Controls:
+    build:
+      targets:
+        Harness: all
+    test:
+      targets: [ControlTests, MicGestureTests]
