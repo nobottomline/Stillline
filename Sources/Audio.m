@@ -82,7 +82,10 @@ void SLSetMicMode(SLMicMode mode, NSInteger speech, NSInteger gap) {
     atomic_store(&lastPatternInput, 0);
 }
 
-SLMicMode SLGetMicMode(void) { return atomic_load(&pattern).mode; }
+SLMicMode SLGetMicMode(void) {
+    MicPattern p = atomic_load(&pattern);
+    return p.mode;
+}
 
 static BOOL InGap(MicPattern p, uint64_t now) {
     if (p.mode != SLMicCustom) return NO;
