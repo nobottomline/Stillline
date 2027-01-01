@@ -10,6 +10,8 @@
 		<string>PSLinkCell</string>
 		<key>detail</key>
 		<string>SLPrefsRootListController</string>
+		<key>icon</key>
+		<string>StilllineIcon.png</string>
 		<key>isController</key>
 		<true/>
 		<key>label</key>

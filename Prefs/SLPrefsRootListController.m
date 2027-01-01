@@ -50,7 +50,68 @@ static BOOL SavePreferences(NSArray *apps, NSNumber *mode) {
     return CFPreferencesAppSynchronize(domain);
 }
 
-@implementation SLPrefsRootListController
+static UIView *SettingsHeader(NSBundle *bundle) {
+    UIImage *image = [UIImage imageNamed:@"StilllineHeader" inBundle:bundle compatibleWithTraitCollection:nil]
+                  ?: [UIImage imageNamed:@"StilllineIcon" inBundle:bundle compatibleWithTraitCollection:nil];
+    UIImageView *icon = [[UIImageView alloc] initWithImage:image];
+    icon.contentMode = UIViewContentModeScaleAspectFit;
+    [NSLayoutConstraint activateConstraints:@[
+        [icon.widthAnchor constraintEqualToConstant:64],
+        [icon.heightAnchor constraintEqualToConstant:64],
+    ]];
+
+    UILabel *title = [UILabel new];
+    title.text = @"Stillline";
+    title.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleTitle2]
+                  scaledFontForFont:[UIFont boldSystemFontOfSize:22]];
+    title.textColor = UIColor.labelColor;
+    title.accessibilityTraits |= UIAccessibilityTraitHeader;
+
+    UILabel *subtitle = [UILabel new];
+    subtitle.text = @"Local mic & camera effects";
+    subtitle.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    subtitle.textColor = UIColor.secondaryLabelColor;
+    for (UILabel *label in @[title, subtitle]) {
+        label.adjustsFontForContentSizeCategory = YES;
+        label.textAlignment = NSTextAlignmentCenter;
+        label.numberOfLines = 0;
+    }
+
+    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[icon, title, subtitle]];
+    header.axis = UILayoutConstraintAxisVertical;
+    header.alignment = UIStackViewAlignmentCenter;
+    header.spacing = 4;
+    [header setCustomSpacing:10 afterView:icon];
+    header.layoutMarginsRelativeArrangement = YES;
+    header.layoutMargins = UIEdgeInsetsMake(20, 16, 4, 16);
+    return header;
+}
+
+@implementation SLPrefsRootListController {
+    UIView *_settingsHeader;
+}
+
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    if (![self respondsToSelector:@selector(table)]) return;
+    UITableView *table = self.table;
+    CGFloat width = CGRectGetWidth(table.bounds);
+    if (width <= 0) return;
+
+    // UITableView reads the header height from its frame, including after a split-view resize.
+    if (!_settingsHeader) _settingsHeader = SettingsHeader([NSBundle bundleForClass:self.class]);
+    CGSize size = [_settingsHeader systemLayoutSizeFittingSize:CGSizeMake(width, 0)
+                                withHorizontalFittingPriority:UILayoutPriorityRequired
+                                      verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    size.width = width;
+    size.height = ceil(size.height);
+    if (table.tableHeaderView != _settingsHeader ||
+        fabs(CGRectGetWidth(_settingsHeader.frame) - size.width) > 0.5 ||
+        fabs(CGRectGetHeight(_settingsHeader.frame) - size.height) > 0.5) {
+        _settingsHeader.frame = (CGRect){CGPointZero, size};
+        table.tableHeaderView = _settingsHeader;
+    }
+}
 
 - (NSString *)bundlePath {
     return [NSBundle bundleForClass:self.class].bundlePath;

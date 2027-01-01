@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 python3 - "${1:-packages}" <<'PY'
 import io
 import plistlib
+import struct
 import subprocess
 import sys
 import tarfile
@@ -100,15 +101,30 @@ for arch, prefix, minimum, loader in (("iphoneos-arm64", "/var/jb", "15.0", "ell
         bundle + "Root.plist": "Prefs/Resources/Root.plist",
         base + "Library/PreferenceLoader/Preferences/Stillline.plist": "Prefs/entry.plist",
     }
+    images = {
+        "StilllineIcon.png": 29,
+        "StilllineIcon@2x.png": 58,
+        "StilllineIcon@3x.png": 87,
+        "StilllineHeader@2x.png": 128,
+        "StilllineHeader@3x.png": 192,
+    }
     # Only the PreferenceLoader entry may be named Stillline.plist. The
     # injection filter is generated on install and must survive upgrades.
     expected = {name: 0o644 for name in resources}
+    expected.update({bundle + name: 0o644 for name in images})
     expected[bundle + "_CodeSignature/CodeResources"] = 0o644
     for name in binaries:
         expected[name] = 0o4755 if name.endswith("/stillline-filter") else 0o755
     data = check_archive("--fsys-tarfile", expected)
     for name, source in resources.items():
         require(plistlib.loads(data[name]) == plistlib.loads(Path(source).read_bytes()), f"wrong resource: {name}")
+    entry = plistlib.loads(data[base + "Library/PreferenceLoader/Preferences/Stillline.plist"])["entry"]
+    require(entry.get("icon") == "StilllineIcon.png", "wrong PreferenceLoader icon")
+    for name, side in images.items():
+        png = data[bundle + name]
+        require(png == (Path("Prefs/Resources") / name).read_bytes(), f"wrong resource: {name}")
+        require(png.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"), f"invalid PNG: {name}")
+        require(png[16:26] == struct.pack(">IIBB", side, side, 8, 6), f"expected {side}x{side} 8-bit RGBA: {name}")
     require(b"--output" not in data[base + "usr/libexec/stillline-filter"], "test helper in release package")
     with tempfile.TemporaryDirectory() as tmp:
         for name, content in data.items():
