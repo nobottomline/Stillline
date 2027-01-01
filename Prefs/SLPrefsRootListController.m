@@ -161,8 +161,10 @@ static BOOL SavePreferences(NSArray *apps, NSNumber *mode) {
     [super viewWillAppear:animated];
     if ([self syncPreferencesFromActiveFilter])
         [self reloadSpecifiers];
+    else if ([self respondsToSelector:@selector(table)])
+        [self.table reloadData];
     else
-        [self.tableView reloadData];
+        [self reloadSpecifierID:@"EnabledApps"];
 }
 
 - (void)resetToZoomOnly {

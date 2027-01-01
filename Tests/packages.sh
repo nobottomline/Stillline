@@ -67,6 +67,9 @@ def check_binary(binary, identifier, minimum, rootless):
         else:
             require(not any("/var/jb" in p or ".jbroot" in p for p in libraries + rpaths),
                     f"unexpected rootless reference: {label}")
+            if arch == "arm64e":
+                fixups = command("dyld_info", "-arch", "arm64e", "-fixups", binary)
+                require("div=0x61F8" not in fixups, f"signed class_ro_t breaks iOS 14.0-14.4: {label}")
 
 metadata = dict(line.split(": ", 1) for line in Path("control").read_text().splitlines() if line)
 pkgid, version = metadata["Package"], metadata["Version"]

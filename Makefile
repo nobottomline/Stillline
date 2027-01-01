@@ -8,6 +8,10 @@ export THEOS_OBJ_DIR_NAME = obj/rootless$(_THEOS_OBJ_DIR_EXTENSION)
 export THEOS_STAGING_DIR_NAME = _rootless
 else
 TARGET = iphone:clang:14.5:14.0
+# Apple Clang 21+ signs Objective-C class_ro_t pointers on arm64e even for
+# iOS 14.0 targets, which crashes iOS 14.0-14.4 libobjc. Keep class_ro_t
+# unsigned on rootful (iOS 14.5+ libobjc checks objc_image_info bit 0x10).
+export arm64e_CFLAGS = -fno-ptrauth-objc-class-ro
 export THEOS_OBJ_DIR_NAME = obj/rootful$(_THEOS_OBJ_DIR_EXTENSION)
 export THEOS_STAGING_DIR_NAME = _rootful
 endif

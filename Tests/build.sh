@@ -6,7 +6,7 @@ shopt -s nullglob
 cd "$(dirname "$0")/.."
 : "${THEOS:?Set THEOS to your Theos directory}"
 
-for tool in gmake dpkg-deb python3 codesign otool lipo plutil shasum; do
+for tool in gmake dpkg-deb python3 codesign otool lipo plutil shasum dyld_info; do
     command -v "$tool" >/dev/null || { echo "Missing required tool: $tool" >&2; exit 1; }
 done
 for sdk in iPhoneOS15.6.sdk iPhoneOS14.5.sdk; do
