@@ -1,4 +1,5 @@
 #import "Media.h"
+#import <AVFoundation/AVFoundation.h>
 #include <assert.h>
 
 static SLAudioStream *stream;
@@ -10,6 +11,97 @@ uint64_t SLTestAudioClock(void) {
         SLSetSilence(YES);
     }
     return nowMS * 1000000;
+}
+
+static NSData *plistData(id plist) {
+    return [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListBinaryFormat_v1_0
+                                                    options:0 error:NULL];
+}
+
+static void configuration(void) {
+    NSString *path = @"/private/var/containers/Bundle/Application/Example.app";
+    NSDictionary *info = @{@"CFBundlePackageType": @"APPL"};
+    NSArray *apps = @[@"us.zoom.videomeetings", @"ph.telegra.Telegraph", @"com.hammerandchisel.discord",
+                      @"com.microsoft.skype.teams", @"com.google.Meet", @"net.whatsapp.WhatsApp",
+                      @"org.example.Video-chat2"];
+    for (NSString *app in apps) {
+        assert(SLShouldInjectProcess(app, path, info, YES));
+        assert(SLResolveBarVisibility(app, SLBarModeSmart) ==
+               ([app isEqual:apps.firstObject] ? SLBarVisibilityAlways : SLBarVisibilityAuto));
+        assert(SLResolveBarVisibility(app, SLBarModeAlways) == SLBarVisibilityAlways);
+        assert(SLResolveBarVisibility(app, SLBarModeAuto) == SLBarVisibilityAuto);
+    }
+    NSString *longID = [@"org." stringByPaddingToLength:255 withString:@"a" startingAtIndex:0];
+    assert(SLIsAllowedFilterBundleID(longID));
+    for (id bad in @[@"", @"single", @"bad..id", @".bad.id", @"bad.id.", @"bad.id_", @"org.é",
+                     @"org.id/name", @"com.Apple.camera", @"com.apple.springboard", @"com.apple.Preferences",
+                     @"SpringBoard", @"Preferences", @"com.example.daemon", @"org.system.service",
+                     @"org.widget.AppexService", [longID stringByAppendingString:@"a"], @42, NSNull.null]) {
+        assert(!SLIsAllowedFilterBundleID(bad));
+        assert(!SLShouldInjectProcess(bad, path, info, YES));
+    }
+    NSString *zoom = SLDefaultZoomBundleID;
+    for (NSString *bad in @[@"", @"/X.appex", @"/X.appex/Y.app", @"/.appex/Y.app",
+                            @"/X.framework", @"/System/Library/Example.app"])
+        assert(!SLShouldInjectProcess(zoom, bad, info, YES));
+    assert(!SLShouldInjectProcess(nil, path, info, YES));
+    assert(!SLShouldInjectProcess(zoom, nil, info, YES));
+    assert(!SLShouldInjectProcess(zoom, path, info, NO));
+    assert(!SLShouldInjectProcess(zoom, path, @{}, YES));
+    assert(!SLShouldInjectProcess(zoom, path, @{@"CFBundlePackageType": @"XPC!"}, YES));
+    assert(!SLShouldInjectProcess(zoom, path, @{@"CFBundlePackageType": @"APPL", @"NSExtension": @{}}, YES));
+    for (id bad in @[@0, @3, @(-1), @1.5, @257, @"sMaRt", @"other", NSNull.null])
+        assert(SLParseBarModeSetting(bad) == SLBarModeSmart);
+    assert(SLParseBarModeSetting(nil) == SLBarModeSmart);
+    assert(SLParseBarModeSetting(@1) == SLBarModeAlways && SLParseBarModeSetting(@"ALWAYS") == SLBarModeAlways);
+    assert(SLParseBarModeSetting(@2) == SLBarModeAuto && SLParseBarModeSetting(@"aUtO") == SLBarModeAuto);
+
+    NSArray *raw = @[zoom, apps[1], @"", @"com.apple.Preferences", zoom, @0];
+    NSArray *expected = @[apps[1], zoom];
+    assert([SLSanitizeFilterBundleIDs(raw) isEqual:expected]);
+    NSArray *bundles = nil;
+    SLBarModeSetting mode = SLBarModeSmart;
+    NSError *error = nil;
+    NSData *data = SLFilterPlistDataForBundles(raw, SLBarModeAuto, &error);
+    assert(data && !error && SLValidateFilterPlistData(data, &bundles, &mode));
+    assert([bundles isEqual:expected] && mode == SLBarModeAuto);
+    NSPropertyListFormat format = 0;
+    NSDictionary *plist = [NSPropertyListSerialization propertyListWithData:data options:0 format:&format error:NULL];
+    assert(format == NSPropertyListXMLFormat_v1_0 && [plist[@"StilllineBarMode"] isEqual:@2]);
+    assert([plist[@"Filter"][@"Bundles"] isEqual:expected]);
+    data = SLFilterPlistDataForBundles(@[], SLBarModeAlways, NULL);
+    assert(SLValidateFilterPlistData(data, &bundles, &mode) && !bundles.count && mode == SLBarModeAlways);
+    data = plistData(@{@"Filter": @{@"Bundles": apps}});
+    assert(SLValidateFilterPlistData(data, &bundles, &mode) && [bundles isEqual:apps] && mode == SLBarModeSmart);
+    assert(SLValidateFilterPlistData(plistData(@{@"Filter": @{@"Bundles": @[]}, @"StilllineBarMode": @"auto"}),
+                                     NULL, &mode) && mode == SLBarModeAuto);
+    assert(!SLValidateFilterPlistData(nil, NULL, NULL));
+    assert(!SLValidateFilterPlistData([@"broken" dataUsingEncoding:NSUTF8StringEncoding], NULL, NULL));
+    for (id bad in @[@[], @{}, @{@"Filter": @1}, @{@"Filter": @{}}, @{@"Filter": @{@"Bundles": zoom}},
+                     @{@"Filter": @{@"Bundles": @[zoom, zoom]}}, @{@"Filter": @{@"Bundles": @[@3]}},
+                     @{@"Filter": @{@"Bundles": @[@"com.apple.camera"]}}])
+        assert(!SLValidateFilterPlistData(plistData(bad), NULL, NULL));
+    // Active valid filter plist takes precedence over fallback CFPreferences;
+    // missing or invalid filter falls back to preferences.
+    id pref = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)SLPrefsBarModeKey,
+                                                         (__bridge CFStringRef)SLPrefsDomain));
+    NSString *file = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    assert(SLLoadBarModeSetting(file) == SLParseBarModeSetting(pref));
+    assert(SLResolveStoredBarMode(file, ^id { return @(SLBarModeAlways); }) == SLBarModeAlways);
+    assert([SLFilterPlistDataForBundles(apps, SLBarModeSmart, NULL) writeToFile:file atomically:YES]);
+    __block BOOL fallbackCalled = NO;
+    assert(SLResolveStoredBarMode(file, ^id { fallbackCalled = YES; return @(SLBarModeAuto); }) == SLBarModeSmart);
+    assert(!fallbackCalled);
+    assert(SLLoadBarModeSetting(file) == SLBarModeSmart);
+    assert([SLFilterPlistDataForBundles(apps, SLBarModeAuto, NULL) writeToFile:file atomically:YES]);
+    assert(SLResolveStoredBarMode(file, ^id { fallbackCalled = YES; return @(SLBarModeAlways); }) == SLBarModeAuto);
+    assert(!fallbackCalled);
+    assert(SLLoadBarModeSetting(file) == SLBarModeAuto);
+    assert([[@"broken" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:file atomically:YES]);
+    assert(SLResolveStoredBarMode(file, ^id { return @(SLBarModeAuto); }) == SLBarModeAuto);
+    assert(SLLoadBarModeSetting(file) == SLParseBarModeSetting(pref));
+    assert([NSFileManager.defaultManager removeItemAtPath:file error:NULL]);
+    puts("Config passed: app eligibility, filter validation, empty selection and bar modes");
 }
 
 static void checkMicFrame(AudioUnit unit, CMSampleBufferRef original, BOOL cut) {
@@ -340,6 +432,78 @@ static void checkMuted(AudioUnit unit) {
     assert(!value && SLSilenceRequested() && SLAudioRecent());
 }
 
+static atomic_uint notifications;
+static void observeCapture(void) {
+    atomic_fetch_add(&notifications, 1);
+    // Reenter registration. A callback under its lock would deadlock.
+    int unused;
+    assert(!SLEndInput((AudioUnit)&unused, passUnit));
+}
+
+static void captureActivity(void) {
+    int a, b;
+    AudioUnit unit = (AudioUnit)&a, other = (AudioUnit)&b;
+    uint64_t grace = 100000000;
+    SLSetCaptureObserver(observeCapture);
+    assert(!SLCaptureActive(grace) && !SLHasActiveAudioUnits());
+    assert(SLStartInput(unit, &mono, SLInputConfirmed, failUnit));
+    assert(!SLHasActiveAudioUnits() && !atomic_load(&notifications));
+    assert(!SLStartInput(unit, &mono, SLInputConfirmed, passUnit));
+    assert(SLHasActiveAudioUnits() && SLAudioCaptureActive(grace) && SLCaptureActive(grace));
+    assert(!SLStartInput(unit, &mono, SLInputConfirmed, passUnit));
+    assert(SLStartInput(unit, &mono, SLInputConfirmed, failUnit));
+    assert(SLEndInput(unit, failUnit));
+    assert(atomic_load(&notifications) == 1 && SLHasActiveAudioUnits());
+    nowMS += 100;
+    assert(!SLAudioCaptureActive(grace));
+    int16_t sample = 321;
+    AudioBufferList list = {1, {{1, sizeof(sample), &sample}}};
+    SLProcessAudio(other, noErr, 1, 1, &list, NULL);
+    SLProcessAudio(unit, noErr, 0, 1, &list, NULL);
+    SLProcessAudio(unit, noErr, 1, 0, &list, NULL);
+    SLProcessAudio(unit, -1, 1, 1, &list, NULL);
+    assert(!SLAudioCaptureActive(grace));
+    SLProcessAudio(unit, noErr, 1, 1, &list, NULL);
+    assert(sample == 321 && !SLAudioRecent() && SLAudioCaptureActive(grace));
+    assert(atomic_load(&notifications) == 1);
+    nowMS--;
+    assert(SLAudioCaptureActive(1));
+    nowMS += 101;
+    assert(!SLAudioCaptureActive(grace));
+    // Re-armed quiet open AudioUnit must wake observer when render resumes.
+    SLRearmCaptureEdge();
+    SLProcessAudio(unit, noErr, 1, 1, &list, NULL);
+    assert(SLAudioCaptureActive(grace) && atomic_load(&notifications) == 2);
+    SLSetSilence(YES);
+    SLProcessAudio(unit, noErr, 1, 1, &list, NULL);
+    assert(!sample && SLAudioRecent() && SLAudioCaptureActive(grace));
+    SLSetSilence(NO);
+    assert(!SLStartInput(other, &mono, SLInputConfirmed, passUnit));
+    assert(!SLEndInput(unit, passUnit) && SLHasActiveAudioUnits());
+    assert(!SLEndInput(unit, passUnit) && SLHasActiveAudioUnits());
+    assert(!SLStartInput(other, NULL, SLInputInactive, passUnit));
+    assert(!SLHasActiveAudioUnits() && atomic_load(&notifications) == 5);
+    // Stop after a confirmed render must preserve the full grace window.
+    assert(!SLStartInput(unit, &mono, SLInputConfirmed, passUnit));
+    SLProcessAudio(unit, noErr, 1, 1, &list, NULL);
+    assert(!SLEndInput(unit, passUnit) && !SLHasActiveAudioUnits());
+    nowMS += 99;
+    assert(SLAudioCaptureActive(grace));
+    nowMS += 2;
+    assert(!SLAudioCaptureActive(grace));
+    unsigned beforeConcurrent = atomic_load(&notifications);
+    SLRearmCaptureEdge();
+    dispatch_apply(64, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^(size_t i) {
+        SLNotifyCaptureEdge();
+    });
+    assert(atomic_load(&notifications) == beforeConcurrent + 1);
+    SLRearmCaptureEdge();
+    SLNotifyCaptureEdge();
+    assert(atomic_load(&notifications) == beforeConcurrent + 2);
+    SLSetCaptureObserver(NULL);
+    puts("Activity passed: confirmed transitions, clean render, grace expiry and concurrent edges");
+}
+
 static void lifecycle(void) {
     int tags[17];
     AudioUnit unit = (AudioUnit)&tags[0];
@@ -398,6 +562,7 @@ static void lifecycle(void) {
         AudioUnit current = (AudioUnit)&tags[i];
         assert(!SLEndInput(current, passUnit) && !SLIsInput(current));
     }
+    assert(!SLHasActiveAudioUnits());
     SLSetSilence(NO);
     puts("Audio lifecycle passed: rollback, stop, concurrent start/stop and 17 live inputs");
 }
@@ -531,14 +696,24 @@ static void audio(void) {
     SLTrackUnit(unit, NULL);
     CFRelease(unknown); CFRelease(unsupported);
     SLSetSilence(NO);
+    assert(!SLHasActiveAudioUnits());
+    nowMS += 1000;
+    assert(!SLAudioCaptureActive(100000000));
+    SLSetCaptureObserver(observeCapture);
+    SLRearmCaptureEdge();
+    unsigned before = atomic_load(&notifications);
+    assert(![stream copyForDelivery:NULL source:stream] && !SLAudioCaptureActive(100000000));
     CMSampleBufferRef live = [stream copyForDelivery:original source:stream];
+    assert(SLAudioCaptureActive(100000000) && atomic_load(&notifications) == before + 1);
+    SLSetCaptureObserver(NULL);
     assert(live == original && !SLAudioRecent());
     CFRelease(live);
     CFRelease(silent); CFRelease(original); CFRelease(bytes); CFRelease(format);
     puts("Audio passed: stereo, bounds, flags, bypass, disposal, timestamped PCM");
 }
 
-static void frameEpoch(SLVideo *video, id source, OSType type, int tick, int value, int expected, int width, int epoch) {
+static void outputFrame(SLVideo *video, id source, id output, OSType type, int tick, int value,
+                        int expected, int width, int epoch) {
     CVPixelBufferRef image;
     assert(!CVPixelBufferCreate(NULL, width, width / 2, type, NULL, &image));
     BOOL planar = CVPixelBufferIsPlanar(image);
@@ -552,7 +727,7 @@ static void frameEpoch(SLVideo *video, id source, OSType type, int tick, int val
     CMSampleTimingInfo timing = {CMTimeMake(1,8), CMTimeMakeWithEpoch(tick,8,epoch), kCMTimeInvalid};
     CMSampleBufferRef sample;
     assert(!CMSampleBufferCreateReadyWithImageBuffer(NULL, image, format, &timing, &sample));
-    CMSampleBufferRef out = [video copyFrame:sample source:source output:source];
+    CMSampleBufferRef out = [video copyFrame:sample source:source output:output];
     if (video.mode == SLLive || (type == kCVPixelFormatType_OneComponent8 && video.mode == SLRandomFreeze)) {
         assert(out == sample && !video.recent && !video.bufferedBytes);
         CFRelease(out);
@@ -573,13 +748,17 @@ static void frameEpoch(SLVideo *video, id source, OSType type, int tick, int val
     CFRelease(sample); CFRelease(format); CVPixelBufferRelease(image);
 }
 
+static void frameEpoch(SLVideo *video, id source, OSType type, int tick, int value, int expected, int width, int epoch) {
+    outputFrame(video, source, source, type, tick, value, expected, width, epoch);
+}
+
 static void frame(SLVideo *video, id source, OSType type, int tick, int value, int expected, int width) {
     frameEpoch(video, source, type, tick, value, expected, width, 0);
 }
 
 // Generate constant-color frames so loss of detail during scaling cannot
 // hide an incorrect timestamp, a swapped chroma pair or an early live frame.
-static int motion(SLVideo *video, id source, OSType type, int tick, int hz, int width) {
+static int outputMotion(SLVideo *video, id source, id output, OSType type, int tick, int hz, int width) {
     int height = width == 3840 ? 2160 : width / 2;
     CVPixelBufferRef image;
     assert(!CVPixelBufferCreate(NULL, width, height, type, NULL, &image));
@@ -602,7 +781,7 @@ static int motion(SLVideo *video, id source, OSType type, int tick, int hz, int 
     CMSampleTimingInfo timing = {CMTimeMake(1,hz), CMTimeMake(tick,hz), kCMTimeInvalid};
     CMSampleBufferRef sample;
     assert(!CMSampleBufferCreateReadyWithImageBuffer(NULL, image, format, &timing, &sample));
-    CMSampleBufferRef out = [video copyFrame:sample source:source output:source];
+    CMSampleBufferRef out = [video copyFrame:sample source:source output:output];
     assert(out && video.recent && video.bufferedBytes <= 40 * 1024 * 1024);
     assert(!CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(out), timing.presentationTimeStamp));
     CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(out);
@@ -617,6 +796,180 @@ static int motion(SLVideo *video, id source, OSType type, int tick, int hz, int 
     CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
     CFRelease(out); CFRelease(sample); CFRelease(format); CVPixelBufferRelease(image);
     return result;
+}
+
+static int motion(SLVideo *video, id source, OSType type, int tick, int hz, int width) {
+    return outputMotion(video, source, source, type, tick, hz, width);
+}
+
+static void multipleOutputs(void) {
+    SLVideo *video = SLCamera();
+    NSObject *source = [NSObject new];
+    NSArray *outputs = @[[AVCaptureVideoDataOutput new], [AVCaptureVideoDataOutput new],
+                         [AVCaptureVideoDataOutput new], [AVCaptureVideoDataOutput new],
+                         [AVCaptureVideoDataOutput new]];
+    id preview = outputs[0], encoder = outputs[1];
+    nowMS += 1000;
+    SLSetCaptureObserver(observeCapture);
+    SLRearmCaptureEdge();
+    unsigned before = atomic_load(&notifications);
+    assert(!SLCaptureActive(100000000));
+    outputFrame(video, nil, preview, '420f', 0, 1, -1, 64, 0);
+    outputFrame(video, source, nil, '420f', 0, 1, -1, 64, 0);
+    assert(![video captureActiveWithin:100000000] && atomic_load(&notifications) == before);
+    outputFrame(video, source, preview, '420f', 0, 1, -1, 64, 0);
+    outputFrame(video, source, encoder, 'BGRA', 0, 2, -1, 128, 0);
+    assert([video captureActiveWithin:100000000] && SLCaptureActive(100000000) && !video.recent);
+    assert(atomic_load(&notifications) == before + 1);
+    nowMS -= 1;
+    assert([video captureActiveWithin:1]);
+    nowMS += 101;
+    assert(!SLCaptureActive(100000000));
+    SLRearmCaptureEdge();
+    outputFrame(video, source, encoder, 'BGRA', 1, 3, -1, 128, 0);
+    assert(atomic_load(&notifications) == before + 2);
+    SLSetCaptureObserver(NULL);
+
+    for (SLMode mode = SLFreeze; mode <= SLDelay1; ++mode) {
+        video.mode = mode;
+        assert(!video.bufferedBytes);
+        dispatch_apply(2, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^(size_t i) {
+            @autoreleasepool {
+                int base = i ? 100 : 10;
+                for (int tick = 0; tick < 32; ++tick) {
+                    int expected = base + (mode == SLFreeze ? 0 : MAX(0, tick - tick % 2 - 8));
+                    outputFrame(video, source, outputs[i], i ? 'BGRA' : '420f', tick, base + tick,
+                                expected, i ? 128 : 64, i + 1);
+                    assert(!video.needsRefreeze);
+                }
+            }
+        });
+        size_t bytes = video.bufferedBytes;
+        [video flushDelayOnly];
+        if (mode == SLFreeze) {
+            assert(video.bufferedBytes == bytes && !video.needsRefreeze);
+            outputFrame(video, source, preview, '420f', 32, 43, 10, 64, 1);
+            [video flushIfUsing:@[] outputs:@[preview]];
+            assert(video.bufferedBytes && video.bufferedBytes < bytes && !video.needsRefreeze);
+            outputFrame(video, source, encoder, 'BGRA', 32, 133, 100, 128, 2);
+            outputFrame(video, [NSObject new], encoder, 'BGRA', 33, 134, -1, 128, 2);
+            assert(!video.bufferedBytes && video.needsRefreeze);
+        } else {
+            assert(!video.bufferedBytes && !video.recent);
+        }
+    }
+
+    video.mode = SLFreeze;
+    for (int i = 0; i < 4; i++)
+        outputFrame(video, source, outputs[i], 'BGRA', 0, i + 1, i + 1, 64, 0);
+    outputFrame(video, source, outputs[4], 'BGRA', 0, 9, -1, 64, 0);
+    nowMS += 1000;
+    outputFrame(video, source, encoder, 'BGRA', 8, 99, 2, 64, 0);
+    nowMS += 501;
+    [video releaseIdleFrames];
+    assert(video.bufferedBytes && !video.needsRefreeze);
+    outputFrame(video, source, outputs[4], 'BGRA', 0, 9, 9, 64, 0);
+    outputFrame(video, source, encoder, 'BGRA', 12, 99, 2, 64, 0);
+    [video flushIfUsing:@[source] outputs:@[]];
+    assert(!video.bufferedBytes && video.needsRefreeze);
+
+    // Format change or PTS jump on a frozen preview must not destroy a healthy frozen encoder,
+    // and the affected preview must stay blocked until an explicit refreeze.
+    video.mode = SLFreeze;
+    outputFrame(video, source, preview, '420f', 0, 10, 10, 64, 1);
+    outputFrame(video, source, encoder, 'BGRA', 0, 100, 100, 128, 2);
+    outputFrame(video, source, preview, 'BGRA', 1, 11, -1, 64, 1);
+    assert(video.needsRefreeze && video.bufferedBytes > 0);
+    // Subsequent frames on affected preview must stay blocked (never silently recapture live frame),
+    // even after preview stays silent past the 1.5s idle timeout while encoder keeps running.
+    outputFrame(video, source, preview, 'BGRA', 2, 12, -1, 64, 1);
+    nowMS += 1000;
+    outputFrame(video, source, encoder, 'BGRA', 1, 101, 100, 128, 2);
+    nowMS += 501;
+    [video releaseIdleFrames];
+    assert(video.needsRefreeze && video.bufferedBytes > 0);
+    outputFrame(video, source, preview, 'BGRA', 3, 13, -1, 64, 1);
+    outputFrame(video, source, encoder, 'BGRA', 2, 102, 100, 128, 2);
+    // Explicit Freeze again refreezes both outputs cleanly.
+    video.mode = SLFreeze;
+    assert(!video.needsRefreeze && !video.bufferedBytes);
+    outputFrame(video, source, preview, 'BGRA', 3, 20, 20, 64, 1);
+    outputFrame(video, source, encoder, 'BGRA', 3, 200, 200, 128, 2);
+    // Same isolation for a PTS epoch jump on preview.
+    outputFrame(video, source, preview, 'BGRA', 4, 21, -1, 64, 9);
+    assert(video.needsRefreeze && video.bufferedBytes > 0);
+    outputFrame(video, source, preview, 'BGRA', 5, 22, -1, 64, 9);
+    outputFrame(video, source, encoder, 'BGRA', 4, 201, 200, 128, 2);
+
+    // Healthy frozen preview that pauses past 1.5s while encoder stays active must
+    // release its buffer without breaking encoder, and must stay blocked if it resumes
+    // before an explicit Freeze again.
+    video.mode = SLFreeze;
+    outputFrame(video, source, preview, '420f', 0, 30, 30, 64, 1);
+    outputFrame(video, source, encoder, 'BGRA', 0, 130, 130, 128, 2);
+    nowMS += 1000;
+    outputFrame(video, source, encoder, 'BGRA', 1, 131, 130, 128, 2);
+    nowMS += 501;
+    [video releaseIdleFrames];
+    assert(video.bufferedBytes > 0 && !video.needsRefreeze);
+    outputFrame(video, source, encoder, 'BGRA', 2, 132, 130, 128, 2);
+    // Resuming the evicted preview without Freeze again must drop and request refreeze.
+    outputFrame(video, source, preview, '420f', 1, 31, -1, 64, 1);
+    assert(video.needsRefreeze && video.bufferedBytes > 0);
+    outputFrame(video, source, preview, '420f', 2, 32, -1, 64, 1);
+    outputFrame(video, source, encoder, 'BGRA', 3, 133, 130, 128, 2);
+    // Explicit Freeze again unblocks preview and refreezes both outputs cleanly.
+    video.mode = SLFreeze;
+    assert(!video.needsRefreeze && !video.bufferedBytes);
+    outputFrame(video, source, preview, '420f', 3, 40, 40, 64, 1);
+    outputFrame(video, source, encoder, 'BGRA', 4, 140, 140, 128, 2);
+    [video flush];
+
+    // If budget reallocation evicts the sole frozen stream A while a joining
+    // stream B fails to fit, global needsRefreeze must stay set even after flush
+    // so A cannot silently capture a live frame without explicit Freeze again.
+    video.mode = SLFreeze;
+    outputFrame(video, source, preview, '420f', 0, 50, 50, 64, 1);
+    CVPixelBufferRef huge;
+    assert(!CVPixelBufferCreate(NULL, 2496, 4201, 'BGRA', NULL, &huge));
+    assert(CVPixelBufferGetDataSize(huge) < 40 * 1024 * 1024);
+    CMVideoFormatDescriptionRef hugeFmt;
+    assert(!CMVideoFormatDescriptionCreateForImageBuffer(NULL, huge, &hugeFmt));
+    CMSampleTimingInfo hugeTime = {CMTimeMake(1, 8), CMTimeMake(1, 8), kCMTimeInvalid};
+    CMSampleBufferRef hugeSample;
+    assert(!CMSampleBufferCreateReadyWithImageBuffer(NULL, huge, hugeFmt, &hugeTime, &hugeSample));
+    assert(![video copyFrame:hugeSample source:source output:encoder]);
+    assert(video.needsRefreeze && !video.bufferedBytes);
+    [video flush];
+    assert(video.needsRefreeze && !video.bufferedBytes);
+    outputFrame(video, source, preview, '420f', 2, 51, -1, 64, 1);
+    assert(video.needsRefreeze && !video.bufferedBytes);
+    CFRelease(hugeSample); CFRelease(hugeFmt); CVPixelBufferRelease(huge);
+
+    video.mode = SLFreeze;
+    assert(outputMotion(video, source, preview, 'BGRA', 0, 4, 3840) == 0);
+    assert(abs(outputMotion(video, source, encoder, 'BGRA', 40, 4, 3840) - 40) <= 1);
+    [video flushDelayOnly];
+    assert(abs(outputMotion(video, source, preview, 'BGRA', 2, 4, 3840)) <= 1);
+    assert(abs(outputMotion(video, source, encoder, 'BGRA', 42, 4, 3840) - 40) <= 1);
+    assert(!video.needsRefreeze && !video.unavailable);
+
+    // Join after a full 4K queue. Both results need full-size buffers,
+    // but retaining both expansions would exceed the global budget.
+    video.mode = SLDelay1;
+    for (int tick = 0; tick < 9; ++tick) {
+        assert(abs(outputMotion(video, source, preview, 'BGRA', tick, 4, 3840) - MAX(0, tick - 4)) <= 1);
+        if (tick >= 3)
+            assert(abs(outputMotion(video, source, encoder, 'BGRA', tick + 50, 4, 3840) -
+                       MAX(53, tick + 46)) <= 1);
+        assert(!video.unavailable && !video.needsRefreeze);
+    }
+    [video flushIfUsing:@[] outputs:@[preview]];
+    assert(abs(outputMotion(video, source, encoder, 'BGRA', 59, 4, 3840) - 55) <= 1);
+    [video flushDelayOnly];
+    assert(!video.bufferedBytes);
+    video.mode = SLLive;
+    puts("Multi-output passed: live edges, parallel freeze and delay, idle eviction, delay flush and shared 4K cap");
 }
 
 static void effects(void) {
@@ -689,8 +1042,11 @@ static void effects(void) {
 
 int main(void) {
     @autoreleasepool {
+        configuration();
+        captureActivity();
         lifecycle();
         audio();
+        multipleOutputs();
         effects();
         SLVideo *video = [SLVideo new];
         NSObject *a = [NSObject new], *b = [NSObject new];
@@ -753,7 +1109,9 @@ int main(void) {
         CMSampleTimingInfo ptime = {CMTimeMake(1, 30), CMTimeMake(1, 30), kCMTimeInvalid};
         CMSampleBufferRef psamp;
         assert(!CMSampleBufferCreateReadyWithImageBuffer(NULL, pbuf, pfmt, &ptime, &psamp));
+        nowMS += 1000;
         assert(![video copyFrame:psamp source:a output:a detached:&detached] && !video.bufferedBytes);
+        assert(![video captureActiveWithin:100000000]);
         // Invalid PTS clears state and marks unavailable.
         CMSampleTimingInfo badTime = {CMTimeMake(1, 30), kCMTimeInvalid, kCMTimeInvalid};
         CMSampleBufferRef badSamp;

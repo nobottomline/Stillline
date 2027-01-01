@@ -55,6 +55,8 @@ static os_unfair_lock registration = OS_UNFAIR_LOCK_INIT;
 static atomic_bool requested;
 static atomic_uint_fast64_t lastWrite;
 static atomic_uint_fast64_t lastPatternInput;
+static atomic_uint activeAudioUnits;
+static atomic_uint_fast64_t lastAudioStartNS, lastAudioRenderNS, lastAudioStreamNS;
 
 #ifdef SL_TEST_AUDIO_CLOCK
 extern uint64_t SLTestAudioClock(void);
@@ -126,6 +128,33 @@ static History *FindInput(AudioUnit unit, Layout *layout, unsigned *restart) {
 
 BOOL SLIsInput(AudioUnit unit) { return Lookup(unit) != NULL; }
 
+// Only committed transitions under registration affect the count. Notify
+// after unlocking so an observer can safely reenter the lifecycle hooks.
+static BOOL SetSlotActive(Input *slot, BOOL active) {
+    if (slot->active == active) return NO;
+    slot->active = active;
+    if (active) {
+        atomic_store(&lastAudioStartNS, NowNS());
+        atomic_fetch_add(&activeAudioUnits, 1);
+    } else {
+        atomic_fetch_sub(&activeAudioUnits, 1);
+    }
+    return YES;
+}
+
+BOOL SLHasActiveAudioUnits(void) { return atomic_load(&activeAudioUnits) != 0; }
+
+static BOOL WithinGrace(uint64_t now, uint64_t when, uint64_t graceNS) {
+    return when && (now <= when || now - when < graceNS);
+}
+
+BOOL SLAudioCaptureActive(uint64_t graceNS) {
+    uint64_t now = NowNS();
+    return WithinGrace(now, atomic_load(&lastAudioStreamNS), graceNS) ||
+        WithinGrace(now, atomic_load(&lastAudioRenderNS), graceNS) ||
+        (SLHasActiveAudioUnits() && WithinGrace(now, atomic_load(&lastAudioStartNS), graceNS));
+}
+
 // Hold registration only while publishing a layout, never across a system
 // call. The revision prevents an older completion undoing a newer start.
 static void Publish(Input *slot, AudioUnit unit, Layout layout) {
@@ -179,6 +208,7 @@ OSStatus SLStartInput(AudioUnit unit, const AudioStreamBasicDescription *input,
     // Keep the slot registered while any start is still in flight. Roll back
     // failed starts to the last confirmed layout (or clear if never active).
     if (slot) {
+        BOOL changed = NO;
         os_unfair_lock_lock(&registration);
         if (enroll) {
             --slot->starting;
@@ -187,7 +217,7 @@ OSStatus SLStartInput(AudioUnit unit, const AudioStreamBasicDescription *input,
                     slot->confirmedRevision = revision;
                     slot->activeLayout = next;
                 }
-                slot->active = YES;
+                changed = SetSlotActive(slot, YES);
             }
             if (!slot->starting) {
                 if (slot->active) {
@@ -201,12 +231,13 @@ OSStatus SLStartInput(AudioUnit unit, const AudioStreamBasicDescription *input,
             }
         } else if (!status && state == SLInputInactive &&
                    slot->revision == revision && !slot->starting) {
-            slot->active = NO;
+            changed = SetSlotActive(slot, NO);
             slot->confirmedRevision = 0;
             slot->activeLayout = (Layout){0};
             Publish(slot, NULL, (Layout){0});
         }
         os_unfair_lock_unlock(&registration);
+        if (changed) SLNotifyCaptureActivity();
     }
     return status;
 }
@@ -219,14 +250,16 @@ OSStatus SLEndInput(AudioUnit unit, SLUnitOperation end) {
     os_unfair_lock_unlock(&registration);
     OSStatus status = end(unit);
     if (!status && slot) {
+        BOOL changed = NO;
         os_unfair_lock_lock(&registration);
         if (atomic_load(&slot->unit) == unit && slot->confirmedRevision <= revision) {
-            slot->active = NO;
+            changed = SetSlotActive(slot, NO);
             slot->confirmedRevision = 0;
             slot->activeLayout = (Layout){0};
             if (!slot->starting) Publish(slot, NULL, (Layout){0});
         }
         os_unfair_lock_unlock(&registration);
+        if (changed) SLNotifyCaptureActivity();
     }
     return status;
 }
@@ -376,7 +409,13 @@ void SLProcessAudio(AudioUnit unit, OSStatus result, UInt32 bus, UInt32 frames,
     MicPattern p = atomic_load(&pattern);
     BOOL muted = SLSilenceRequested();
     Layout layout;
-    if (!muted && p.mode == SLMicClean) return;
+    if (!muted && p.mode == SLMicClean) {
+        if (SLHasActiveAudioUnits() && result == noErr && frames && Lookup(unit)) {
+            atomic_store(&lastAudioRenderNS, NowNS());
+            SLNotifyCaptureEdge();
+        }
+        return;
+    }
     unsigned restart;
     History *h = FindInput(unit, &layout, &restart);
     if (!h) return;
@@ -386,6 +425,8 @@ void SLProcessAudio(AudioUnit unit, OSStatus result, UInt32 bus, UInt32 frames,
         return;
     }
     uint64_t now = NowNS();
+    atomic_store(&lastAudioRenderNS, now);
+    SLNotifyCaptureEdge();
     BOOL cut = muted || InGap(p, now);
 
     BOOL effect = !cut && IsPreset(p.mode);
@@ -484,12 +525,16 @@ static CMSampleBufferRef CopyPCMForEffect(CMSampleBufferRef sample, BOOL cut, Mi
 }
 
 - (CMSampleBufferRef)copyForDelivery:(CMSampleBufferRef)sample source:(id)source {
+    uint64_t now = NowNS();
+    if (sample) {
+        atomic_store(&lastAudioStreamNS, now);
+        SLNotifyCaptureEdge();
+    }
     unsigned generation = atomic_load(&change);
     MicPattern p = atomic_load(&pattern);
     BOOL muted = SLSilenceRequested();
     if (!muted && p.mode == SLMicClean)
         return sample ? (CMSampleBufferRef)CFRetain(sample) : NULL;
-    uint64_t now = NowNS();
     // AVCapture delivers on the serial delegate queue. Arrival time alone
     // cannot distinguish a new port or a discontinuity in a queued stream.
     if (sample && !muted && IsPreset(p.mode)) {

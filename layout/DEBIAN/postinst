@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+[ "${1:-}" = configure ] || exit 0
+
+helper=__PREFIX__/usr/libexec/stillline-filter
+dir=__PREFIX__/Library/MobileSubstrate/DynamicLibraries
+[ -f "$helper" ] && [ ! -L "$helper" ] || exit 1
+chown root:wheel "$helper"
+chmod 4755 "$helper"
+if [ -L "$dir" ]; then
+    resolved=$(cd -P -- "$dir" && pwd)
+    matched=""
+    for cand in __PREFIX__/usr/lib/TweakInject __PREFIX__/Library/TweakInject; do
+        if [ -d "$cand" ] && [ ! -L "$cand" ] && [ "$resolved" = "$(cd -P -- "$cand" && pwd)" ]; then
+            matched="$cand"
+            break
+        fi
+    done
+    [ -n "$matched" ] || exit 1
+    dir="$matched"
+else
+    [ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
+fi
+filter="$dir/Stillline.plist"
+if [ ! -e "$filter" ] && [ ! -L "$filter" ]; then
+    if ! "$helper" --bar-mode smart us.zoom.videomeetings; then
+        # Cross-installs may not be able to execute the target binary.
+        tmp=$(mktemp "$filter.XXXXXX")
+        trap 'rm -f "$tmp"' EXIT
+        cat > "$tmp" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Filter</key>
+    <dict><key>Bundles</key><array><string>us.zoom.videomeetings</string></array></dict>
+    <key>StilllineBarMode</key><integer>0</integer>
+</dict>
+</plist>
+PLIST
+        chmod 0644 "$tmp"
+        ln "$tmp" "$filter"
+    fi
+fi

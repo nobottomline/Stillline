@@ -2,6 +2,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 #import <substrate.h>
+#include <dlfcn.h>
 
 static OSStatus (*startUnit)(AudioUnit);
 static OSStatus (*stopUnit)(AudioUnit);
@@ -113,7 +114,15 @@ static OSStatus Render(AudioUnit unit, AudioUnitRenderActionFlags *flags, const 
 
 typedef void (*SetDelegate)(id, SEL, id, dispatch_queue_t);
 static SetDelegate setVideo, setAudio;
+typedef id (*GetDelegate)(id, SEL);
+static GetDelegate getVideo, getAudio;
 static char proxyKey;
+
+static id GetOutput(id output, SEL cmd) {
+    GetDelegate original = [output isKindOfClass:AVCaptureVideoDataOutput.class] ? getVideo : getAudio;
+    id delegate = original(output, cmd);
+    return [delegate isKindOfClass:SLDelegate.class] ? [(SLDelegate *)delegate target] : delegate;
+}
 
 static NSRecursiveLock *OutputLock(void) {
     static NSRecursiveLock *lock;
@@ -129,8 +138,8 @@ static void SetOutput(id output, SEL cmd, id target, dispatch_queue_t queue) {
     [lock lock];
     if ([target isKindOfClass:SLDelegate.class]) target = [(SLDelegate *)target target];
     SLDelegate *existing = objc_getAssociatedObject(output, &proxyKey);
-    id currentDelegate = video ? (id)[(AVCaptureVideoDataOutput *)output sampleBufferDelegate]
-                               : (id)[(AVCaptureAudioDataOutput *)output sampleBufferDelegate];
+    GetDelegate getter = video ? getVideo : getAudio;
+    id currentDelegate = getter(output, @selector(sampleBufferDelegate));
     dispatch_queue_t currentQueue = video ? [(AVCaptureVideoDataOutput *)output sampleBufferCallbackQueue]
                                           : [(AVCaptureAudioDataOutput *)output sampleBufferCallbackQueue];
     if (existing && existing.target == target && currentDelegate == existing && currentQueue == queue) {
@@ -154,14 +163,26 @@ static void SetOutput(id output, SEL cmd, id target, dispatch_queue_t queue) {
 
 __attribute__((constructor)) static void Install(void) {
     @autoreleasepool {
-        if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"us.zoom.videomeetings"]) return;
+        NSBundle *bundle = NSBundle.mainBundle;
+        if (!SLShouldInjectProcess(bundle.bundleIdentifier, bundle.bundlePath, bundle.infoDictionary,
+                                   NSClassFromString(@"UIApplication") != nil)) return;
+        Dl_info info = {0};
+        NSString *plistPath = nil;
+        if (dladdr((const void *)Install, &info) && info.dli_fname) {
+            NSString *path = [NSString stringWithUTF8String:info.dli_fname];
+            plistPath = [path.stringByDeletingPathExtension stringByAppendingPathExtension:@"plist"];
+        }
+        SLBarVisibility vis = SLResolveBarVisibility(bundle.bundleIdentifier, SLLoadBarModeSetting(plistPath));
         MSHookFunction((void *)AudioOutputUnitStart, (void *)Start, (void **)&startUnit);
         MSHookFunction((void *)AudioOutputUnitStop, (void *)Stop, (void **)&stopUnit);
         MSHookFunction((void *)AudioComponentInstanceDispose, (void *)Dispose, (void **)&disposeUnit);
         MSHookFunction((void *)AudioUnitRender, (void *)Render, (void **)&render);
+        SEL get = @selector(sampleBufferDelegate);
+        MSHookMessageEx(AVCaptureVideoDataOutput.class, get, (IMP)GetOutput, (IMP *)&getVideo);
+        MSHookMessageEx(AVCaptureAudioDataOutput.class, get, (IMP)GetOutput, (IMP *)&getAudio);
         SEL set = @selector(setSampleBufferDelegate:queue:);
         MSHookMessageEx(AVCaptureVideoDataOutput.class, set, (IMP)SetOutput, (IMP *)&setVideo);
         MSHookMessageEx(AVCaptureAudioDataOutput.class, set, (IMP)SetOutput, (IMP *)&setAudio);
-        dispatch_async(dispatch_get_main_queue(), ^{ SLShowControls(); });
+        dispatch_async(dispatch_get_main_queue(), ^{ SLShowControlsWithVisibility(vis); });
     }
 }

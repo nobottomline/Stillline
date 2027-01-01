@@ -1,3 +1,4 @@
+#import "Config.h"
 #import <Foundation/Foundation.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreMedia/CoreMedia.h>
@@ -12,6 +13,7 @@ typedef NS_ENUM(uint8_t, SLInputState) {
 };
 
 void SLShowControls(void);
+void SLShowControlsWithVisibility(SLBarVisibility visibility);
 #ifdef SL_TEST_AUDIO_CLOCK
 void SLTrackUnit(AudioUnit unit, const AudioStreamBasicDescription *input);
 #endif
@@ -30,6 +32,9 @@ SLMicMode SLGetMicMode(void);
 void SLSetSilence(BOOL enabled);
 BOOL SLSilenceRequested(void);
 BOOL SLAudioRecent(void);
+BOOL SLAudioCaptureActive(uint64_t graceNS);
+BOOL SLHasActiveAudioUnits(void);
+BOOL SLCaptureActive(uint64_t graceNS);
 void SLProcessAudio(AudioUnit unit, OSStatus result, UInt32 bus, UInt32 frames,
                     AudioBufferList *data, AudioUnitRenderActionFlags *flags);
 
@@ -44,6 +49,8 @@ void SLProcessAudio(AudioUnit unit, OSStatus result, UInt32 bus, UInt32 frames,
 @property (nonatomic, readonly) BOOL recent;
 @property (nonatomic, readonly) size_t bufferedBytes;
 - (void)flush;
+- (void)flushDelayOnly;
+- (BOOL)captureActiveWithin:(uint64_t)graceNS;
 - (void)flushIfUsing:(NSArray *)inputs outputs:(NSArray *)outputs;
 - (void)releaseIdleFrames;
 // Retained original in Live, retained replacement on success, NULL to drop.

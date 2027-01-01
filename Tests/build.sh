@@ -1,10 +1,12 @@
 #!/bin/bash
 # Verify both packages cleanly without installing or uploading them.
 set -euo pipefail
+umask 022
+shopt -s nullglob
 cd "$(dirname "$0")/.."
 : "${THEOS:?Set THEOS to your Theos directory}"
 
-for tool in gmake dpkg-deb python3 codesign otool lipo plutil shasum ar tar; do
+for tool in gmake dpkg-deb python3 codesign otool lipo plutil shasum; do
     command -v "$tool" >/dev/null || { echo "Missing required tool: $tool" >&2; exit 1; }
 done
 for sdk in iPhoneOS15.6.sdk iPhoneOS14.5.sdk; do
@@ -14,10 +16,16 @@ done
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
-gmake clean THEOS_PACKAGE_SCHEME=rootless
-gmake package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless THEOS_PACKAGE_DIR="$stage"
-gmake clean THEOS_PACKAGE_SCHEME=
-gmake package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME= THEOS_PACKAGE_DIR="$stage"
+for scheme in rootless ""; do
+    {
+        gmake clean THEOS_PACKAGE_SCHEME="$scheme" FINALPACKAGE=1 &&
+        gmake package THEOS_PACKAGE_SCHEME="$scheme" FINALPACKAGE=1 THEOS_PACKAGE_DIR="$stage"
+    } 2>&1 | tee "$stage/build.log"
+    if grep -Eiq 'warning:' "$stage/build.log"; then
+        echo "Warnings in ${scheme:-rootful} build" >&2
+        exit 1
+    fi
+done
 
 built=("$stage"/*.deb)
 if [[ ${#built[@]} -ne 2 ]]; then
@@ -25,7 +33,9 @@ if [[ ${#built[@]} -ne 2 ]]; then
     exit 1
 fi
 
-Tests/packages.sh "$stage" >/dev/null
+Tests/packages.sh "$stage"
 mkdir -p packages
-cp -f "$stage"/*.deb packages/
-Tests/packages.sh packages
+for package in "${built[@]}"; do
+    cp -f "$package" packages/
+    cmp "$package" "packages/${package##*/}"
+done

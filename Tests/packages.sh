@@ -1,173 +1,120 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-dir="${1:-packages}"
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-
-pkgid=$(awk '/^Package:/{print $2}' control)
-version=$(awk '/^Version:/{print $2}' control)
-
-for arch in iphoneos-arm64 iphoneos-arm; do
-    pkg="$dir/${pkgid}_${version}_$arch.deb"
-    test -f "$pkg" || { echo "Missing package: $pkg" >&2; exit 1; }
-    root="$tmp/$arch"
-    mkdir -p "$root"
-    dpkg-deb -x "$pkg" "$root"
-    test "$(dpkg-deb -f "$pkg" Package)" = "$pkgid"
-    test "$(dpkg-deb -f "$pkg" Version)" = "$version"
-    test "$(dpkg-deb -f "$pkg" Architecture)" = "$arch"
-    if [[ $arch = iphoneos-arm64 ]]; then
-        prefix="var/jb/"
-        root="$root/var/jb"
-        min=15.0
-        loader=ellekit
-    else
-        prefix=""
-        min=14.0
-        loader=mobilesubstrate
-    fi
-    test "$(dpkg-deb -f "$pkg" Depends)" = "$loader, firmware (>= $min)"
-
-    # Verify control archive contains only ./control (no maintainer scripts).
-    ctrl_dir="$tmp/ctrl-$arch"
-    mkdir -p "$ctrl_dir"
-    dpkg-deb -e "$pkg" "$ctrl_dir"
-    python3 - "$ctrl_dir" <<'PY'
-import os, sys
-entries = sorted(os.listdir(sys.argv[1]))
-if entries != ["control"]:
-    sys.exit(f"Unexpected control archive entries: {entries}")
-PY
-
-    # Verify exact data archive paths, file types, permissions, and ownership.
-    dpkg-deb -c "$pkg" > "$tmp/contents"
-    python3 - "$tmp/contents" "$prefix" <<'PY'
+python3 - "${1:-packages}" <<'PY'
+import io
+import plistlib
+import subprocess
 import sys
-contents_path, prefix = sys.argv[1], sys.argv[2]
-expected_dirs = {
-    ".",
-    *(["var", "var/jb"] if prefix else []),
-    f"{prefix}Library",
-    f"{prefix}Library/MobileSubstrate",
-    f"{prefix}Library/MobileSubstrate/DynamicLibraries",
-}
-expected_files = {
-    f"{prefix}Library/MobileSubstrate/DynamicLibraries/Stillline.dylib": "-rwxr-xr-x",
-    f"{prefix}Library/MobileSubstrate/DynamicLibraries/Stillline.plist": "-rw-r--r--",
-}
-seen_dirs, seen_files = set(), {}
-with open(contents_path, "r", encoding="utf-8") as f:
-    for raw in f:
-        line = raw.strip()
-        if not line:
-            continue
-        parts = line.split(None, 5)
-        if len(parts) < 6:
-            sys.exit(f"Unparseable dpkg-deb -c line: {line}")
-        mode, owner, path = parts[0], parts[1], parts[5]
-        if " -> " in path:
-            sys.exit(f"Unexpected symlink in package: {path}")
-        if path.startswith("./"):
-            path = path[2:]
-        norm = path.rstrip("/") or "."
-        if owner not in ("root/wheel", "root/admin", "0/0"):
-            sys.exit(f"Unexpected owner {owner} for {norm}")
-        if mode.startswith("d"):
-            if mode != "drwxr-xr-x":
-                sys.exit(f"Unexpected directory mode {mode} for {norm}")
-            if norm in seen_dirs or norm in seen_files:
-                sys.exit(f"Duplicate archive entry: {norm}")
-            seen_dirs.add(norm)
-        elif mode.startswith("-"):
-            if norm in seen_dirs or norm in seen_files:
-                sys.exit(f"Duplicate archive entry: {norm}")
-            seen_files[norm] = mode
+import tarfile
+import tempfile
+from pathlib import Path
+
+def require(condition, message):
+    if not condition:
+        sys.exit(f"{pkg.name}: {message}")
+
+def command(*args):
+    return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT).strip()
+
+def check_archive(option, expected):
+    # Read numeric ownership directly. A tar header can say root/wheel while
+    # actually carrying the build user's uid and gid.
+    directories = {str(parent) for name in expected for parent in Path(name).parents}
+    files = {}
+    archive = subprocess.check_output(["dpkg-deb", option, pkg])
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        for entry in tar:
+            name = entry.name[2:] if entry.name.startswith("./") else entry.name
+            require((entry.uid, entry.gid) == (0, 0), f"unexpected owner for {name}")
+            if entry.isdir():
+                require(name in directories and entry.mode == 0o755, f"unexpected directory or mode: {name}")
+                directories.remove(name)
+            else:
+                require(entry.isfile() and name in expected and name not in files, f"unexpected entry: {name}")
+                require(entry.mode == expected[name], f"{name}: unexpected mode {entry.mode:o}")
+                files[name] = tar.extractfile(entry).read()
+    require(not directories and expected.keys() == files.keys(),
+            f"missing directories {directories} or files {expected.keys() - files.keys()}")
+    return files
+
+def check_binary(binary, identifier, minimum, rootless):
+    subprocess.run(["codesign", "--verify", "--all-architectures", "--strict", binary], check=True)
+    require(sorted(command("lipo", "-archs", binary).split()) == ["arm64", "arm64e"],
+            f"wrong architectures: {binary.name}")
+    for arch in ("arm64", "arm64e"):
+        label = f"{binary.name} ({arch})"
+        sig = command("codesign", "-dv", "--arch=" + arch, binary).splitlines()
+        require(f"Identifier={identifier}" in sig and "Signature=adhoc" in sig, f"signature mismatch: {label}")
+        commands = []
+        for line in command("otool", "-arch", arch, "-l", binary).splitlines():
+            fields = line.split()
+            if len(fields) >= 2 and fields[0] == "cmd":
+                commands.append({"cmd": fields[1]})
+            elif commands and len(fields) >= 2 and fields[0] in ("platform", "minos", "name", "path"):
+                commands[-1][fields[0]] = fields[1]
+        builds = [c for c in commands if c["cmd"] == "LC_BUILD_VERSION"]
+        require(len(builds) == 1 and builds[0]["platform"] in ("2", "IOS") and builds[0]["minos"] == minimum,
+                f"expected iOS {minimum}: {label}")
+        libraries = [c["name"] for c in commands if "name" in c and c["cmd"] != "LC_ID_DYLIB"]
+        rpaths = [c["path"] for c in commands if c["cmd"] == "LC_RPATH"]
+        substrate = ("@rpath" if rootless else "/Library/Frameworks") + "/CydiaSubstrate.framework/CydiaSubstrate"
+        require([lib for lib in libraries if "CydiaSubstrate" in lib] == ([substrate] if identifier == pkgid else []),
+                f"wrong Substrate linkage: {label}")
+        require(not any("AltList" in lib for lib in libraries), f"hard-linked AltList: {label}")
+        if rootless:
+            require("/var/jb/Library/Frameworks" in rpaths, f"missing rootless rpath: {label}")
         else:
-            sys.exit(f"Unexpected entry type {mode} for {norm}")
-if seen_dirs != expected_dirs:
-    sys.exit(f"Unexpected directories: got {sorted(seen_dirs)}, expected {sorted(expected_dirs)}")
-if seen_files != expected_files:
-    sys.exit(f"Unexpected files/modes: got {seen_files}, expected {expected_files}")
-PY
+            require(not any("/var/jb" in p or ".jbroot" in p for p in libraries + rpaths),
+                    f"unexpected rootless reference: {label}")
 
-    base="$root/Library/MobileSubstrate/DynamicLibraries/Stillline"
-    plutil -convert json -o "$tmp/plist.json" "$base.plist"
-    python3 - "$tmp/plist.json" <<'PY'
-import json, sys
-with open(sys.argv[1], "r", encoding="utf-8") as f:
-    if json.load(f) != {"Filter": {"Bundles": ["us.zoom.videomeetings"]}}:
-        sys.exit("Stillline.plist filter mismatch")
-PY
+metadata = dict(line.split(": ", 1) for line in Path("control").read_text().splitlines() if line)
+pkgid, version = metadata["Package"], metadata["Version"]
+for arch, prefix, minimum, loader in (("iphoneos-arm64", "/var/jb", "15.0", "ellekit"),
+                                      ("iphoneos-arm", "", "14.0", "mobilesubstrate")):
+    pkg = Path(sys.argv[1]) / f"{pkgid}_{version}_{arch}.deb"
+    require(pkg.is_file(), "missing package")
+    depends = f"{loader}, firmware (>= {minimum}), preferenceloader, com.opa334.altlist (>= 1.0.11)"
+    for field, value in (("Package", pkgid), ("Version", version), ("Architecture", arch), ("Depends", depends)):
+        require(command("dpkg-deb", "-f", pkg, field) == value, f"wrong {field}")
 
-    codesign --verify --all-architectures --strict "$base.dylib"
-    xcrun lipo -archs "$base.dylib" > "$tmp/archs"
-    python3 - "$tmp/archs" <<'PY'
-import sys
-with open(sys.argv[1], "r", encoding="utf-8") as f:
-    archs = set(f.read().split())
-if archs != {"arm64", "arm64e"}:
-    sys.exit(f"Unexpected architectures: {sorted(archs)}")
-PY
+    control = check_archive("--ctrl-tarfile", {"control": 0o644, "postinst": 0o755, "postrm": 0o755})
+    for script in ("postinst", "postrm"):
+        source = (Path("layout/DEBIAN") / script).read_bytes()
+        require(b"__PREFIX__" not in control[script] and control[script] == source.replace(b"__PREFIX__", prefix.encode()),
+                f"incorrect {script} or installation prefix")
+        subprocess.run(["sh", "-n"], input=control[script], check=True)
 
-    for slice in arm64 arm64e; do
-        codesign -dv --arch="$slice" "$base.dylib" > "$tmp/sig" 2>&1
-        python3 - "$tmp/sig" "$pkgid" <<'PY'
-import sys
-with open(sys.argv[1], "r", encoding="utf-8") as f:
-    text = f.read()
-if f"Identifier={sys.argv[2]}\n" not in text:
-    sys.exit("codesign identifier mismatch")
-if "Signature=adhoc\n" not in text:
-    sys.exit("Expected adhoc signature")
+    base = prefix.lstrip("/") + "/" if prefix else ""
+    bundle = base + "Library/PreferenceBundles/StilllinePrefs.bundle/"
+    binaries = {
+        base + "Library/MobileSubstrate/DynamicLibraries/Stillline.dylib": pkgid,
+        bundle + "StilllinePrefs": pkgid + ".prefs",
+        base + "usr/libexec/stillline-filter": pkgid + ".filter",
+    }
+    resources = {
+        bundle + "Info.plist": "Prefs/Resources/Info.plist",
+        bundle + "Root.plist": "Prefs/Resources/Root.plist",
+        base + "Library/PreferenceLoader/Preferences/Stillline.plist": "Prefs/entry.plist",
+    }
+    # Only the PreferenceLoader entry may be named Stillline.plist. The
+    # injection filter is generated on install and must survive upgrades.
+    expected = {name: 0o644 for name in resources}
+    expected[bundle + "_CodeSignature/CodeResources"] = 0o644
+    for name in binaries:
+        expected[name] = 0o4755 if name.endswith("/stillline-filter") else 0o755
+    data = check_archive("--fsys-tarfile", expected)
+    for name, source in resources.items():
+        require(plistlib.loads(data[name]) == plistlib.loads(Path(source).read_bytes()), f"wrong resource: {name}")
+    require(b"--output" not in data[base + "usr/libexec/stillline-filter"], "test helper in release package")
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, content in data.items():
+            path = Path(tmp) / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            path.chmod(expected[name] & 0o755)
+        for name, identifier in binaries.items():
+            check_binary(Path(tmp) / name, identifier, minimum, bool(prefix))
+    print(f"{arch}: archives, scripts, resources and all three signed arm64/arm64e binaries passed (iOS {minimum})", flush=True)
+    subprocess.run(["shasum", "-a", "256", pkg], check=True)
 PY
-        otool -arch "$slice" -l "$base.dylib" > "$tmp/load"
-        python3 - "$tmp/load" "$arch" "$min" <<'PY'
-import sys
-load_path, arch, minos = sys.argv[1], sys.argv[2], sys.argv[3]
-with open(load_path, "r", encoding="utf-8") as f:
-    lines = f.read().splitlines()
-cmds = []
-current = None
-for line in lines:
-    s = line.strip()
-    if s.startswith("cmd "):
-        current = {"cmd": s.split()[1], "lines": []}
-        cmds.append(current)
-    elif current is not None:
-        current["lines"].append(s)
-
-build = [c for c in cmds if c["cmd"] == "LC_BUILD_VERSION"]
-if not any(
-    any(l in ("platform 2", "platform IOS") for l in c["lines"]) and
-    any(l == f"minos {minos}" for l in c["lines"])
-    for c in build
-):
-    sys.exit(f"Missing LC_BUILD_VERSION platform iOS minos {minos}")
-
-dylibs = [
-    l.split()[1]
-    for c in cmds if c["cmd"] == "LC_LOAD_DYLIB"
-    for l in c["lines"] if l.startswith("name ")
-]
-rpaths = [
-    l.split()[1]
-    for c in cmds if c["cmd"] == "LC_RPATH"
-    for l in c["lines"] if l.startswith("path ")
-]
-if arch == "iphoneos-arm64":
-    if "@rpath/CydiaSubstrate.framework/CydiaSubstrate" not in dylibs:
-        sys.exit("Rootless missing @rpath/CydiaSubstrate.framework/CydiaSubstrate")
-    if "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate" in dylibs:
-        sys.exit("Rootless unexpectedly links rootful CydiaSubstrate")
-    if "/var/jb/Library/Frameworks" not in rpaths:
-        sys.exit("Rootless missing /var/jb/Library/Frameworks rpath")
-else:
-    if "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate" not in dylibs:
-        sys.exit("Rootful missing /Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate")
-    if any("/var/jb" in p or ("CydiaSubstrate" in p and p.startswith("@rpath/")) for p in dylibs + rpaths):
-        sys.exit("Rootful unexpectedly references rootless paths")
-PY
-    done
-    shasum -a 256 "$pkg"
-done
