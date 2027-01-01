@@ -76,8 +76,8 @@ tool — use Zoom's own mute and stop-video buttons when you need guarantees.
 1. Download the `.deb` for your jailbreak from
    [Releases](https://github.com/nobottomline/Stillline/releases) and verify its
    checksum against `SHA256SUMS`.
-2. Quit Zoom, install the `.deb` in your package manager (Sileo, Zebra, etc.),
-   and respring if prompted.
+2. Quit Zoom, install the `.deb` in your package manager (Sileo, Zebra, Cydia,
+   etc.), and respring if prompted.
 3. Open Zoom. To uninstall, quit Zoom and remove Stillline in the package manager.
 
 | Target | Architecture | Loader |
